@@ -22,14 +22,17 @@ projective comparison (St, coefficient std, relative error vs the FOM
 snapshots) -- still diagnostics only, NO physical assertions.  --test
 runs a short machine-level configuration (advance completes,
 coefficients finite, projection round-trip) and asserts nothing
-physical.
+physical.  --re-sweep/--re-target switch to the Re-parametrized flow
+(one windowed FOM collection per sweep Reynolds number feeding a joint
+fit with nu = 1/Re as the known parameter, online advance at the
+held-out target Reynolds number against a fresh FOM reference).
 
 Run:  python python/examples/vortex_shedding_galerkin.py
       [--grid {coarse,medium,fine}] [--dt DT] [--end-time T] [--re RE]
       [--snap-every K] [--window-frac F] [--rank R] [--dt-rom DT]
       [--projection] [--precomputed] [--pressure-basis]
       [--pressure-rank RP] [--reduced-pressure] [--timing]
-      [--test]
+      [--re-sweep RE1,RE2,...] [--re-target RE_T] [--test]
 """
 
 import argparse
@@ -147,12 +150,170 @@ def window_start(count, window_frac):
     return int(count * (1.0 - window_frac))
 
 
+def run_re_parametrized(args, res):
+    """--re-sweep flow (Re-parametrized ROM, the Phase 6.4 registered
+    item): one windowed FOM collection per sweep Re feeds ONE joint fit
+    with the kinematic viscosity nu = 1/Re as the known parameter (the
+    ``parameter_mu`` hook maps it to the dynamic viscosity mu = rho*nu;
+    the parameter joins the joint quadratic design, so the fitted
+    operators interpolate across the sweep).  The
+    online ROM advances at the held-out --re-target through
+    ``parameter_fn`` (a constant viscosity), seeded from the target
+    run's first window snapshot, and is compared against that run's
+    snapshots and force-coefficient metrics - diagnostics only, no
+    physical assertions (same evidence protocol as the fixed-Re
+    variants)."""
+    rho = 1.0
+    dt_rom = args.dt if args.dt_rom is None else args.dt_rom
+
+    # -- offline: windowed snapshots per sweep Re, one union basis -----
+    mesh = bc_u = bc_v = bc_p = None
+    parts_u, parts_v, nu_parts = [], [], []
+    for re in res:
+        run_mesh, collector, _, run_bc = run(
+            re, args.grid, args.dt, args.end_time, args.snap_every,
+            sample=10)
+        if mesh is None:
+            mesh, (bc_u, bc_v, bc_p) = run_mesh, run_bc
+        first = window_start(len(collector), args.window_frac)
+        print(f"Re = {re:g}: collected {len(collector)} snapshots, "
+              f"window t in [{collector.times[first]:.2f}, "
+              f"{collector.times[-1]:.2f}] "
+              f"({len(collector) - first} windowed)")
+        parts_u.append(collector.u[first:])
+        parts_v.append(collector.v[first:])
+        nu_parts.append(np.full(len(collector) - first, rho / re))
+    snap_u = np.vstack(parts_u)
+    snap_v = np.vstack(parts_v)
+    nu_rows = np.concatenate(nu_parts)
+
+    pod_u_full = pod_decompose(snap_u)
+    pod_v_full = pod_decompose(snap_v)
+    pod_u = pod_u_full.truncated(args.rank)
+    pod_v = pod_v_full.truncated(args.rank)
+    print(f"union POD rank r = {pod_u.modes.shape[0]} over "
+          f"{snap_u.shape[0]} windowed snapshots (u reconstruction "
+          f"error "
+          f"{pod_u_full.reconstruction_error(pod_u.modes.shape[0]):.3e})")
+
+    a_u_snap = pod_u.project(snap_u)
+    a_v_snap = pod_v.project(snap_v)
+    rng = np.random.default_rng(1)
+    au, av, ap = make_fit_samples(a_u_snap, a_v_snap, parameter=nu_rows,
+                                  rng=rng)
+    # The parameter IS the viscosity, so the consumption hook is the
+    # identity on the sampled value; the top-level mu of the fit
+    # functions only pins the mu-independent G-source block.
+    p_cfg = make_piso_config(args.dt).pressure_solver_config
+    p_proj = projected_pressure_snapshots(
+        mesh, rho / res[0], rho, pod_u, pod_v, bc_u, bc_v, bc_p,
+        fvm.ConvectionScheme.Central, a_u_snap, a_v_snap, dt_rom,
+        solver_config=p_cfg, parameter_samples=nu_rows,
+        parameter_mu=float)
+    pod_pp = pod_decompose(p_proj)
+    rank_p = min(args.pressure_rank, pod_pp.modes.shape[0])
+    fit = fit_reduced_operators(
+        mesh, rho / res[0], rho, pod_u, pod_v, bc_u, bc_v,
+        fvm.ConvectionScheme.Central, au, av,
+        pressure_basis=(pod_pp.modes[:rank_p], pod_pp.mean),
+        parameter_samples=ap, parameter_mu=float, rng=rng)
+    field_fit = fit_rhie_chow_fields(
+        mesh, rho / res[0], rho, pod_u, pod_v, bc_u, bc_v,
+        fvm.ConvectionScheme.Central, au, av,
+        parameter_samples=ap, parameter_mu=float, rng=rng)
+    print(f"parameterized fit: r_p = {rank_p} (cumulative energy "
+          f"{pod_pp.cumulative_energy[rank_p - 1]:.6f}), quadratic "
+          f"holdout {fit.holdout_residual:.2e}, Rhie-Chow field holdout "
+          f"{field_fit.holdout_residual:.2e}")
+
+    # -- online: advance at the held-out target Re ---------------------
+    _, target, target_history, _ = run(
+        args.re_target, args.grid, args.dt, args.end_time,
+        args.snap_every, sample=10)
+    t_first = window_start(len(target), args.window_frac)
+    t0 = target.times[t_first]
+    nu_target = rho / args.re_target
+    initial = fvm.VectorField(mesh, "rom_initial")
+    initial.u.to_numpy()[:] = target.u[t_first]
+    initial.v.to_numpy()[:] = target.v[t_first]
+    roms = [("re-param M1",
+             ReducedPressureRom(fit, field_fit, mesh, rho, bc_u, bc_v,
+                                bc_p, dt_rom, solver_config=p_cfg,
+                                parameter_fn=lambda t: nu_target))]
+    if args.reduced_pressure:
+        roms.append(("re-param M2",
+                     ReducedPressureRom(fit, field_fit, mesh, rho,
+                                        bc_u, bc_v, bc_p, dt_rom,
+                                        solver_config=p_cfg,
+                                        reduced_solve=True,
+                                        parameter_fn=lambda t: nu_target)))
+    for _, rom_obj in roms:
+        rom_obj.set_state_from_fields(initial)
+    n_steps = round((target.times[-1] - t0) / dt_rom)
+
+    hists = []
+    for name, rom_obj in roms:
+        tic = time.perf_counter() if args.timing else None
+        rec_times, a_u_hist, a_v_hist = rom_obj.advance(
+            t0, dt_rom, n_steps, record_every=1)
+        if args.timing:
+            print(f"timing ROM {name:<11}: "
+                  f"{(time.perf_counter() - tic) / n_steps * 1000.0:7.1f} "
+                  f"ms/step ({n_steps} steps)")
+        hists.append((name, rec_times, a_u_hist, a_v_hist))
+    rec_times = hists[0][1]
+    print(f"target Re = {args.re_target:g}: ROM advanced {n_steps} RK4 "
+          f"steps of dt = {dt_rom} (t in [{t0:.2f}, "
+          f"{rec_times[-1]:.2f}])")
+
+    # Diagnostics against the target run (same protocol as the fixed-Re
+    # variants: St from the a_1 oscillation, err|FOM meaned over the
+    # last 20% of the record against the nearest target snapshot).
+    snap_dt = args.dt * args.snap_every
+    tail0 = int(0.8 * rec_times.size)
+
+    def tail_err(a_uh, a_vh):
+        errs = []
+        for row in range(tail0, rec_times.size):
+            idx = min(t_first + round((rec_times[row] - t0) / snap_dt),
+                      len(target) - 1)
+            errs.append(relative_velocity_error(
+                pod_u.mean + a_uh[row] @ pod_u.modes,
+                pod_v.mean + a_vh[row] @ pod_v.modes,
+                target.u[idx], target.v[idx]))
+        return float(np.mean(errs))
+
+    try:
+        st, cd_mean, cl_amp, peaks = periodic_metrics(target_history)
+        print(f"target FOM St = {st:.4f} (Cd_mean={cd_mean:.4f}, "
+              f"Cl_amp={cl_amp:.4f}, {peaks} Cl peaks)")
+    except RuntimeError as exc:
+        print(f"target FOM St: not established ({exc})")
+    print(f"{'variant':>12} {'St(a1 FFT)':>12} {'std(a1)':>12} "
+          f"{'err|FOM(tail)':>14}")
+    for name, _, a_u_hist, a_v_hist in hists:
+        print(f"{name:>12} "
+              f"{coefficient_strouhal(rec_times, a_u_hist[:, 0]):12.4f} "
+              f"{np.std(a_u_hist[:, 0]):12.3e} "
+              f"{tail_err(a_u_hist, a_v_hist):14.4f}"
+              f"   (mean over the last 20%, vs nearest FOM snapshot)")
+    if len(hists) == 2:
+        rel_u = (np.linalg.norm(hists[1][2] - hists[0][2])
+                 / np.linalg.norm(hists[0][2]))
+        rel_v = (np.linalg.norm(hists[1][3] - hists[0][3])
+                 / np.linalg.norm(hists[0][3]))
+        print(f"M2 vs M1 trajectory rel dev: u {rel_u:.3e}, "
+              f"v {rel_v:.3e}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--grid", choices=sorted(GRIDS), default="coarse")
     parser.add_argument("--dt", type=float, default=0.01)
     parser.add_argument("--end-time", type=float, default=250.0)
-    parser.add_argument("--re", type=float, default=RE)
+    parser.add_argument("--re", type=float, default=None,
+                        help="single-Re flow Reynolds number (default "
+                             f"{RE}); rejected with --re-sweep")
     parser.add_argument("--snap-every", type=int, default=5)
     parser.add_argument("--window-frac", type=float, default=0.6)
     parser.add_argument("--rank", type=int, default=16)
@@ -168,9 +329,14 @@ def main():
                              "(Phase 6.5b: fitted quadratic operators + "
                              "pressure closure, no per-stage FOM work) "
                              "and print the comparison")
-    parser.add_argument("--pressure-rank", type=int, default=16,
+    parser.add_argument("--pressure-rank", type=int, default=None,
                         help="pressure POD rank r_p of the precomputed "
-                             "closure / pressure basis (default 16)")
+                             "closure / pressure basis (default 16; the "
+                             "--re-sweep flow defaults to 32 - a "
+                             "three-attractor pressure manifold leaves "
+                             "r_p = 16 at 0.990 energy and the "
+                             "interpolated advance diverges near t = 120, "
+                             "measured 2026-11-23)")
     parser.add_argument("--pressure-basis", action="store_true",
                         help="also integrate the Phase 6.5c M1 ROM: "
                              "precomputed quadratic operators + a "
@@ -194,17 +360,66 @@ def main():
                              "(both variants with --projection) plus the "
                              "FOM snapshots at the same times as .vtu "
                              "(0 disables; ignored with --test)")
+    parser.add_argument("--re-sweep", type=str, default=None,
+                        help="Re-parametrized ROM flow (the Phase 6.4 "
+                             "registered item): comma-separated Reynolds "
+                             "numbers whose windowed snapshots feed ONE "
+                             "joint fit (the viscosity nu = 1/Re is the "
+                             "known parameter, consumed per sample row); "
+                             "requires --re-target, implies the M1 "
+                             "pressure-basis machinery")
+    parser.add_argument("--re-target", type=float, default=None,
+                        help="held-out Reynolds number of the --re-sweep "
+                             "flow: a fresh FOM run provides the initial "
+                             "state and the err|FOM / St reference")
     parser.add_argument("--test", action="store_true",
                         help="run the short machine-level configuration "
                              "(coarse, dt=0.01, T=20, rank 8); "
                              "asserts contract invariants only")
     args = parser.parse_args()
+    if args.pressure_rank is None:
+        # 16 saturates a single-attractor pressure manifold; the sweep
+        # family (three attractors) needs 32 (see --pressure-rank).
+        args.pressure_rank = 32 if args.re_sweep else 16
     if not 0.0 < args.window_frac <= 1.0:
         parser.error("--window-frac must be in (0, 1]")
-    if args.reduced_pressure and not args.pressure_basis:
+    if args.reduced_pressure and not args.pressure_basis \
+            and not args.re_sweep:
         parser.error("--reduced-pressure requires --pressure-basis "
                      "(it reuses that variant's fitted operators)")
+    if args.re_sweep:
+        try:
+            res = [float(tok) for tok in args.re_sweep.split(",")]
+        except ValueError:
+            parser.error("--re-sweep must be a comma-separated list of "
+                         "Reynolds numbers")
+        if args.re_target is None:
+            parser.error("--re-sweep needs --re-target (the held-out "
+                         "reference Reynolds number)")
+        if args.re_target <= 0.0:
+            parser.error("--re-target must be positive")
+        if len(res) < 2 or any(re <= 0.0 for re in res) \
+                or len(set(res)) != len(res):
+            parser.error("--re-sweep needs >= 2 distinct positive "
+                         "Reynolds numbers")
+        if args.re_target in res:
+            parser.error("--re-target must be held out from --re-sweep")
+        if args.re is not None:
+            parser.error("--re is the single-Re flow's Reynolds number "
+                         "(the sweep flow takes its Reynolds numbers "
+                         "from --re-sweep)")
+        if args.test:
+            parser.error("--test is not supported with --re-sweep (the "
+                         "shedding limit cycle needs the full horizon)")
+        if args.frames:
+            parser.error("--frames is not supported with --re-sweep")
+        if args.projection or args.precomputed or args.pressure_basis:
+            parser.error("--projection/--precomputed/--pressure-basis "
+                         "are single-Re variants (the sweep flow always "
+                         "builds its own pressure-basis fit)")
+        return run_re_parametrized(args, res)
 
+    args.re = RE if args.re is None else args.re
     end_time = 20.0 if args.test else args.end_time
     rank = 8 if args.test else args.rank
     dt_rom = args.dt if args.dt_rom is None else args.dt_rom

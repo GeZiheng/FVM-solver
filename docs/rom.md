@@ -257,7 +257,7 @@ Dirichlet-p、强非线性、极限环）两个极端；本批补中间形态，
 仅改系数列不充分）；在线 `PrecomputedGalerkinRom(parameter_fn=t→γ(t))` 逐 RK4 stage
 求值增广进 rhs，`advance(bc_refresh=...)` 同步活 BC 供 M1/M2 压力解读取。默认路径
 （parameter_fn=None）逐位不变。这是 Re 参数化 ROM 登记项的最小实例（参数不进状态、
-时钟已知）；a–γ 双线性交叉项由联合二次拟合自动覆盖。契约 `TestParameterizedRom` ×2
+时钟已知；完整的 ν 参数化随后交付，见 Re 参数化 ROM 节）；a–γ 双线性交叉项由联合二次拟合自动覆盖。契约 `TestParameterizedRom` ×2
 （参数化 rhs vs 投影 twin：快照态 1.5e-7 / 扰动态 3.3e-4@r_p=12——γ 族使压力流形
 变肥，r_p=8 残留 3e-2，12 秩饱和）。
 
@@ -276,6 +276,80 @@ Dirichlet-p、强非线性、极限环）两个极端；本批补中间形态，
 两驱动均带 `--frames N`（各变体重构帧 + 同时刻 FOM 快照；Stokes 写 `.vti`、BFS 写
 `.vtu`，镜像 TG/涡街驱动惯例）与 `--test` 机检；证据口径同涡街（驱动证据运行 +
 本节记录，不进 application 层）。
+
+## Re 参数化 ROM（6.4 登记项收尾，2026-11-24）
+
+验证算例扩容把 D1 机制以 γ(t) 边界值形态落地；本批把同一已知坐标槽位换到黏度上，
+交付 **6.4 登记的 Re 参数化 ROM**（`.agents/plans/phase6-re-parametrized-rom.md`）：
+离线逐 Re 顺序跑 FOM（`mu = rho/re`）截窗采样、拼接窗口快照做联合 POD（union 基）、
+ν 行标签进联合拟合；在线在 **held-out 插值 Re** 上以常数 `parameter_fn` 直接推进，
+对照该 Re 的新鲜 FOM 参考轨迹。纯 `python/rom` + 驱动 + 测试改动，零 C++ / 零绑定
+改动（M1 的 `pressure_projection_from_fields` 只吃重构 d/uHat 场，ν 依赖完全经拟合
+流入）；默认路径（无参数）逐位不变。
+
+**机制（ν = 1/Re 占用单坐标槽位）**：参数值是 ν = 1/Re（运行期常数，`parameter_fn
+= t → ν`），配对契约从"`parameter_samples` ↔ `parameter_bc` 必须同给"放宽为与
+`parameter_bc`（逐样本刷 BC 值）或 `parameter_mu`（`value → μ` 纯函数，逐样本覆盖
+动力黏度）**恰好其一**同给（`_checked_parameter_samples` 同一校验，两者同给或都不给
+→ `ValueError`，单坐标设计拒绝歧义）。物理依据：rhs 对 (a, ν) 恰为**二次多重线性**——
+对流项 a_i·a_j（ν⁰）+ 扩散项 ν·(线性 a + 边界常数项)，全二次设计 {a_i a_j, a_i ν,
+ν², a_i, ν, 1} 张成该空间（ν² 冗余、拟合归零），γ 先例的机器精度 holdout 原样成立。
+G 源块对 μ 结构无关（b-差技巧里压力力项与 $M_r$ 均不含 μ，顶层 μ 仅作 sampler 的
+pin）；`fit_reduced_operators` 内部的 `GalerkinRom` sampler 按行 μ 重建（$M_r$
+μ 无关，重建只刷新状态不重推导）；`projected_pressure_snapshots` 逐行 μ 进投影解
+（压力基覆盖 Re 族的投影解流形）、`fit_rhie_chow_fields` 逐行 μ 进采样链（a_P 对
+ν 仿射、r_np 对 (a, ν) 二次，增广设计照旧）。在线侧零签名改动：ν 常数经
+`parameter_fn` 进入增广状态，`field_fit.diag_*` 携带 ν → 重构 d/uHat → M1 全量压力解
+/ M2 导出系统投影自动携带 ν。
+
+**CI 契约**：`TestReParametrizedRom` ×3（`TestParameterizedRom` 既有 2 用例旁，同一
+TG 16² 冻结 BC 夹具）：配对拒绝 ×4 分支（两 hook 同给 / 裸样本列 / 无样本 hook，
+覆盖三个采样函数）；双 μ 冻结夹具联合拟合 holdout **2.2e-14 / 1.0e-13**（门 ≤1e-10）；
+插值 ν = √(ν₁ν₂)（两采样值的几何均值、拟合从未采过）上扰动态 rhs vs 同 ν 构造的
+`GalerkinRom` 投影 twin **2.2e-4** @ r_p=12（容差 1e-3，γ 先例同值）；200 步常数
+`parameter_fn` 推进有限性。
+
+**证据运行**（涡街 coarse、sweep Re ∈ {80, 100, 120}、target 110、T=250、r=16、
+r_p=32，M1+M2，驱动 `--re-sweep`/`--re-target`）：
+
+| 指标 | M1 | M2 |
+| --- | --- | --- |
+| err\|FOM 尾 20% 均值 | 0.1986 | 0.1985 |
+| St(a₁) | 0.1600 | 0.1600（FOM 0.1640，−2.4%） |
+| std(a₁) | 2.414 | 2.419 |
+| 长视界 | 15000 步稳定 | 15000 步稳定 |
+| 成本 ms/步 | 51.5 | 30.1 |
+
+target 自身 FOM 的 St=0.1640 自 Re=100 的 0.1593 上升——物理正确、落文献带
+0.164–0.167（St(Re) 随 Re 变化正是插值能力的物理检验）；ROM St 锁在 0.1600
+（Re≈100 锚）。**门③（err 尾段 ≤2× 固定 Re 基准 0.0087）如实未达 ~11×**
+（0.1986/0.1985 vs 0.0174）。
+
+**秩敏感性与裁定**（r_p=32，全视界 15000 步）：
+
+| r | 16 | 24 | 32 |
+| --- | --- | --- | --- |
+| union 基 u 重构误差 | 3.4e-2 | 1.3e-2 | 6.9e-3 |
+| St(a₁) | 0.1600 | 0.1600 | 0.1600 |
+| err\|FOM | 0.199 | 0.159 | 0.207 |
+
+St 在全部秩下钉在 0.1600（不向 0.1640 移动），而 r=32 的重构误差 6.9e-3 已接近
+单 Re 水平（窗口 err(16) 2.2e-3）——**频率锁 Re≈100 锚不是基截断伪影，秩杠杆
+耗尽**。err 由相位漂移主导（对照：固定 Re St 差 0.4% → err 0.009；插值 Re St 差
+2.4% → err ~0.2——2.4% 频差经 ~24 周期累积成相位漂移，err 饱和至 O(幅值)）。裁定：
+rhs 级插值机器精确、轨迹级稳定且幅值正确（std(a₁) ≈ FOM 投影 2.69–2.73）、频率
+不随 ν 插值——velocity-only union 基在当前 sweep 间距的实测地板。候选后续（未立项）：
+更密 sweep 锚、频率对齐的基构造（假设机制：union 基上三频率混叠 + 二次型的主振荡
+特征对几乎不随 ν 列移动）。
+
+**rp16 发散教训**（执行期发现，细节与失败形态入计划变更记录）：sweep 流程在
+r_p=16 时压力基能量仅 **0.9901**（单 Re >0.9999）——三吸引子压力流形远未饱和，
+M1 于 t≈120（step ~1962）发散：max|a_u| 3.6 → 208、精确仿射对角 0.22 → −13.9
+（离流形态转负）、Eigen CG 失败。机制 = 流形未饱和的缺失压力内容经 G·c 源正反馈
+驱动轨迹逃逸（γ 先例"流形变肥需升秩"的放大）；r_p=32（能量 0.999982）15000 步
+全程稳定、对角地板 0.22 纹丝不动。驱动 `--pressure-rank` 默认改为 None（单 Re
+解析为 16、sweep 流程解析为 32）。教训：400 步探针不暴露该故障（崩点 step ~1962），
+**长视界验证不可省**。
 
 ## 已验证结论
 
@@ -305,13 +379,13 @@ pod_decompose(data.u)            # 能量谱 / err(r)
 dmd(data.u[2000:], 0.05)         # 窗口 DMD → dominant_frequency() → St
 ```
 
-测试：`python/tests/test_rom.py` 30 用例（POD 代数 ×2、DMD 双正弦合成信号 ×1、npz 契约往返+错误路径 ×3、TG 32² 端到端冒烟 ×1、Galerkin TG ×4、Galerkin 投影 ×5（含 6.5a 去重轨迹恒等）、离线预计算 ×4（`TestPrecomputedRom`，6.5b）、压力入基 ×4（`TestReducedPressureRom`，6.5c，含 6000 步稳定性与 dt_p>0 校验）、约化压力解 ×4（`TestReducedPressureSolve`，6.5c M2，含 rhs/轨迹/2000 步稳定性/空基校验）、边界参数化 ×2（`TestParameterizedRom`，Phase 6 验证算例，含参数化 rhs 对照与轨迹）），随 `pyfvm_tests` 自动收编（pyfvm_tests 79 = test_pyfvm 49 + test_rom 30）；`rom` 包核心不 import pyfvm（`rom.galerkin`/`rom.precomputed` 惰性 import），代数/契约用例无需扩展构建（pyfvm 缺失时 TG 冒烟与 Galerkin/投影/预计算/压力入基用例 skip）。
+测试：`python/tests/test_rom.py` 33 用例（POD 代数 ×2、DMD 双正弦合成信号 ×1、npz 契约往返+错误路径 ×3、TG 32² 端到端冒烟 ×1、Galerkin TG ×4、Galerkin 投影 ×5（含 6.5a 去重轨迹恒等）、离线预计算 ×4（`TestPrecomputedRom`，6.5b）、压力入基 ×4（`TestReducedPressureRom`，6.5c，含 6000 步稳定性与 dt_p>0 校验）、约化压力解 ×4（`TestReducedPressureSolve`，6.5c M2，含 rhs/轨迹/2000 步稳定性/空基校验）、边界参数化 ×2（`TestParameterizedRom`，Phase 6 验证算例，含参数化 rhs 对照与轨迹）、Re 参数化 ×3（`TestReParametrizedRom`，6.4 登记项收尾，含配对拒绝/插值 ν rhs 对照/轨迹有限性）），随 `pyfvm_tests` 自动收编（pyfvm_tests 82 = test_pyfvm 49 + test_rom 33）；`rom` 包核心不 import pyfvm（`rom.galerkin`/`rom.precomputed` 惰性 import），代数/契约用例无需扩展构建（pyfvm 缺失时 TG 冒烟与 Galerkin/投影/预计算/压力入基用例 skip）。
 
 ## 后续批次与已知问题
 
 - ✅ **6.2 pyfvm 装配矩阵绑定（2026-11-13 完成）**——`fvm.assemble_momentum`（用法与契约见 `docs/python.md` §API 一览）。原未决问题全部落地：暴露**稳态单次装配**（`dt=0` 给 `A_sp`/`b_sp`，质量阵 `M = ρ·diag(V)` 无需装配）；finalize 语义 = 返回 finalized COO（压缩后无重复项）；装配状态无所有权耦合（每次调用按传入状态独立装配，干净但每次重算——降阶步粒度下开销可忽略）。分离恒等式 $A_{\mathrm{tr}} = \theta\,A_{\mathrm{sp}} + \mathrm{diag}(\rho V/\mathrm{dt})$、$b_{\mathrm{tr}} = b_{\mathrm{sp}} + (\rho V/\mathrm{dt})\,u^{n} - (1-\theta)\,(A_{\mathrm{sp}}\,u^{n})$ 由 `test_pyfvm.py::TestAssembleMomentum` 契约锁定；压力项语义：逐单元 $b_P = b^{\mathrm{np}}_P - (\nabla p)_P\,V_P$（`rhs_no_pressure` 即 $b^{\mathrm{np}}$），velocity-only ROM 传零压场 + Neumann-p 即剥离压力源。
 - ✅ **6.3 纯速度 POD-Galerkin ROM（2026-11-13 完成）**——`rom/galerkin.py`（`GalerkinRom`、稠密 SPD `M_r`、RK4、pressure 注入口）+ `taylor_green_galerkin.py`（双变体：零压 vs oracle）+ `vortex_shedding_galerkin.py`（诊断）+ `test_rom.py` 4 用例。证据一句话：TG 16² 上单步一致性 0.0067、oracle 变体稳定在 FOM 离散地板（0.0091 vs oracle|FOM=0.0065），零压变体线性漂移（T=0.3→0.182、T=1.0→43%，对 dt_rom/4 与 32² 不变）确认为结构性压力泄漏——机构正确，漂移全归因压力项（实测表见 Galerkin 节）。
-- ✅ **6.4 预测性压力投影（2026-11-14 完成）**——逐 stage 冻结场压力修正修复结构性泄漏（TG ~8×；涡街 err|FOM 0.117→0.0021、幅值塌缩修复）；瞬态对角变体覆盖 Pe≫2。机制与证据见压力响应的演进节 §6.4，绑定面见 `docs/python.md` §API 一览。**Re 参数化 ROM 仍为未实施项**（Phase 6 后续候选）；
+- ✅ **6.4 预测性压力投影（2026-11-14 完成）**——逐 stage 冻结场压力修正修复结构性泄漏（TG ~8×；涡街 err|FOM 0.117→0.0021、幅值塌缩修复）；瞬态对角变体覆盖 Pe≫2。机制与证据见压力响应的演进节 §6.4，绑定面见 `docs/python.md` §API 一览。Re 参数化 ROM 已于 2026-11-24 交付（ν = 1/Re 复用同一坐标槽位，见 Re 参数化 ROM 节）；
 - ✅ **6.5a 装配去重（2026-11-15 完成）**——融合出口一次装配共享投影与残差导出，轨迹逐位一致；投影变体 −16~30%/步，dt_rom 放大 4× 无损。见压力响应的演进节 §6.5a。
 - **6.5b 离线预计算（2026-11-16 部分交付，验收熔断）**——二次算子机器精度（留出 1.4e-13）+ `PrecomputedGalerkinRom` 0.2 ms/步交付；**仿射压力闭包在涡街长视界失稳**（t≈2.25，机制=常数雅可比离流形外推正反馈），保留为 UNSTABLE 基础设施。机制二分与教训见压力响应的演进节 §6.5b；完整记录：`.agents/plans/phase6-5b-offline-reduced-operators.md`。
 - ✅ **6.5c M1 压力入基 ROM（2026-11-17 完成）**——离线场重构驱动的逐 stage 全量压力解：涡街 err|FOM 0.0087、St 0.1600、15000 步稳定、67–106 ms/步。机制与 D3 教训见压力响应的演进节 §6.5c M1；执行记录：`.agents/plans/phase6-5c-pressure-basis-rom.md`。

@@ -759,9 +759,13 @@ class _FrozenBcRomFixture(_TaylorGreenRomFixture):
     STEPS = 24
     RANK = 4
 
-    def _build_frozen_case(self):
+    def _build_frozen_case(self, nu=None):
         """FOM relaxation under frozen BCs; returns (mesh, snapshot
-        triplet (u, v, p) arrays, bc triplet)."""
+        triplet (u, v, p) arrays, bc triplet).  ``nu`` overrides the
+        fixture viscosity (the Re-parametrized fixture relaxes the same
+        frozen-BC initial state at a different rate; the t = 0 fields
+        and frozen BCs are mu-independent)."""
+        nu = self.NU if nu is None else float(nu)
         mesh = pyfvm.CartesianMesh(self.NX, self.NX, 0.0, 0.0,
                                    math.pi, math.pi)
         velocity = pyfvm.VectorField(mesh, "velocity")
@@ -796,7 +800,7 @@ class _FrozenBcRomFixture(_TaylorGreenRomFixture):
         snap_p = np.empty((steps + 1, count))
         snap_u[0], snap_v[0], snap_p[0] = u0, v0, p0
         for step in range(steps):
-            pyfvm.solve_piso(mesh, self.RHO, self.NU, bc_u, bc_v, bc_p,
+            pyfvm.solve_piso(mesh, self.RHO, nu, bc_u, bc_v, bc_p,
                              cfg, velocity, pressure, flux)
             snap_u[step + 1] = velocity.u.to_numpy()
             snap_v[step + 1] = velocity.v.to_numpy()
@@ -1324,6 +1328,168 @@ class TestParameterizedRom(_FrozenBcRomFixture, unittest.TestCase):
         rom.set_state_from_fields(initial)
         rom.advance(0.0, self.DT, 200, bc_refresh=lambda t: pbc(
             0.8 * np.cos(2.0 * np.pi * t / 0.2)))
+        self.assertTrue(np.isfinite(rom.a_u).all())
+        self.assertTrue(np.isfinite(rom.a_v).all())
+
+
+@unittest.skipIf(not HAVE_PYFVM, "pyfvm extension not built")
+class TestReParametrizedRom(_FrozenBcRomFixture, unittest.TestCase):
+    """Re-parametrized ROM (the 6.4 registered item): the known-parameter
+    coordinate is the viscosity - the parameter value is nu = 1/Re and
+    the ``parameter_mu`` hook maps it to the dynamic viscosity
+    mu = rho*nu - instead of a live BC refresh.  Offline, two
+    frozen-BC relaxations at different viscosities feed one joint fit;
+    online, the ROM must track a GalerkinRom projection twin built at
+    the SAME viscosity - including one the fit never sampled (the
+    interpolation regime the shedding driver's --re-target exercises).
+    """
+
+    NU_EXTRA = 0.05        # second sampled viscosity (Re 20 vs Re 10)
+    PRESSURE_RANK = 12     # the nu family fattens the pressure manifold
+    RHS_TOLERANCE = 1e-3
+
+    def _re_parametrized_m1(self, rng, parameter_fn=None):
+        """(mesh, bc pair, union snapshots (u, v), pod pair, fit, field
+        fit, M1 ROM); the parameter IS nu (mu_of is the identity)."""
+        case_a = self._build_frozen_case()               # nu = 0.1
+        case_b = self._build_frozen_case(self.NU_EXTRA)  # nu = 0.05
+        mesh, (snap_u_a, snap_v_a, _), (bc_u, bc_v, _) = case_a
+        snap_u = np.vstack((snap_u_a, case_b[1][0]))
+        snap_v = np.vstack((snap_v_a, case_b[1][1]))
+        nu_rows = np.concatenate((
+            np.full(snap_u_a.shape[0], self.NU),
+            np.full(case_b[1][0].shape[0], self.NU_EXTRA)))
+
+        pod_u = pod_decompose(snap_u).truncated(self.RANK)
+        pod_v = pod_decompose(snap_v).truncated(self.RANK)
+        a_u_snap = pod_u.project(snap_u)
+        a_v_snap = pod_v.project(snap_v)
+        au, av, ap = make_fit_samples(a_u_snap, a_v_snap,
+                                      parameter=nu_rows, rng=rng)
+
+        def mu_of(value):
+            return float(value)
+
+        p_proj = projected_pressure_snapshots(
+            mesh, self.NU, self.RHO, pod_u, pod_v, bc_u, bc_v,
+            pyfvm.BoundaryField(mesh), pyfvm.ConvectionScheme.Central,
+            a_u_snap, a_v_snap, self.DT,
+            parameter_samples=nu_rows, parameter_mu=mu_of)
+        pod_pp = pod_decompose(p_proj)
+        fit = fit_reduced_operators(
+            mesh, self.NU, self.RHO, pod_u, pod_v, bc_u, bc_v,
+            pyfvm.ConvectionScheme.Central, au, av,
+            pressure_basis=(pod_pp.modes[:self.PRESSURE_RANK],
+                            pod_pp.mean),
+            parameter_samples=ap, parameter_mu=mu_of, rng=rng)
+        field_fit = fit_rhie_chow_fields(
+            mesh, self.NU, self.RHO, pod_u, pod_v, bc_u, bc_v,
+            pyfvm.ConvectionScheme.Central, au, av,
+            parameter_samples=ap, parameter_mu=mu_of, rng=rng)
+        rom = ReducedPressureRom(fit, field_fit, mesh, self.RHO, bc_u,
+                                 bc_v, pyfvm.BoundaryField(mesh),
+                                 self.DT, parameter_fn=parameter_fn)
+        return (mesh, (bc_u, bc_v), (snap_u, snap_v), (pod_u, pod_v),
+                fit, field_fit, rom)
+
+    def test_mu_pairing_rejected(self):
+        # The single known-parameter coordinate has exactly one
+        # consumption hook: both together is ambiguous, a bare samples
+        # column leaves it unconsumed, a hook without samples is
+        # meaningless.  All three sampling functions share the check.
+        case = self._build_frozen_case()
+        mesh, (snap_u, snap_v, _), (bc_u, bc_v, _) = case
+        pod_u = pod_decompose(snap_u).truncated(self.RANK)
+        pod_v = pod_decompose(snap_v).truncated(self.RANK)
+        a_u_snap = pod_u.project(snap_u)
+        a_v_snap = pod_v.project(snap_v)
+        nu_rows = np.full(a_u_snap.shape[0], self.NU)
+        convection = pyfvm.ConvectionScheme.Central
+
+        def mu_of(value):
+            return float(value)
+
+        with self.assertRaises(ValueError):
+            fit_reduced_operators(
+                mesh, self.NU, self.RHO, pod_u, pod_v, bc_u, bc_v,
+                convection, a_u_snap, a_v_snap,
+                pressure_basis=(np.ones((1, mesh.cell_count())),
+                                np.zeros(mesh.cell_count())),
+                parameter_samples=nu_rows,
+                parameter_bc=lambda value: None, parameter_mu=mu_of)
+        with self.assertRaises(ValueError):
+            fit_reduced_operators(
+                mesh, self.NU, self.RHO, pod_u, pod_v, bc_u, bc_v,
+                convection, a_u_snap, a_v_snap,
+                pressure_basis=(np.ones((1, mesh.cell_count())),
+                                np.zeros(mesh.cell_count())),
+                parameter_samples=nu_rows)
+        with self.assertRaises(ValueError):
+            projected_pressure_snapshots(
+                mesh, self.NU, self.RHO, pod_u, pod_v, bc_u, bc_v,
+                pyfvm.BoundaryField(mesh), convection, a_u_snap,
+                a_v_snap, self.DT, parameter_mu=mu_of)
+        with self.assertRaises(ValueError):
+            fit_rhie_chow_fields(
+                mesh, self.NU, self.RHO, pod_u, pod_v, bc_u, bc_v,
+                convection, a_u_snap, a_v_snap,
+                parameter_samples=nu_rows,
+                parameter_bc=lambda value: None, parameter_mu=mu_of)
+
+    def test_rhs_matches_projection_at_held_out_re(self):
+        # Snapshot and perturbed states at BOTH sampled viscosities and
+        # at the interpolated (never-sampled) geometric mean: the fitted
+        # operators + per-stage pressure solve must track a projection
+        # twin built at the same viscosity (the (a, nu) quadratic
+        # exactness itself is asserted by the fit holdouts).
+        rng = np.random.default_rng(2)
+        mesh, (bc_u, bc_v), (snap_u, snap_v), pod_pair, fit, \
+            field_fit, rom = self._re_parametrized_m1(rng)
+        self.assertLessEqual(fit.holdout_residual, 1e-10)
+        self.assertLessEqual(field_fit.holdout_residual, 1e-10)
+
+        a_u_snap = pod_pair[0].project(snap_u)
+        a_v_snap = pod_pair[1].project(snap_v)
+        half = snap_u.shape[0] // 2
+        nu_mid = math.sqrt(self.NU * self.NU_EXTRA)
+        states = [(a_u_snap[0], a_v_snap[0], self.NU),
+                  (a_u_snap[half - 1], a_v_snap[half - 1], self.NU),
+                  (a_u_snap[half], a_v_snap[half], self.NU_EXTRA),
+                  (a_u_snap[-1], a_v_snap[-1], self.NU_EXTRA)]
+        perturb = np.random.default_rng(3)
+        states.append((a_u_snap[10]
+                       + 0.3 * a_u_snap.std(axis=0)
+                       * perturb.standard_normal(a_u_snap.shape[1]),
+                       a_v_snap[10]
+                       + 0.3 * a_v_snap.std(axis=0)
+                       * perturb.standard_normal(a_v_snap.shape[1]),
+                       nu_mid))
+        for a_u, a_v, nu in states:
+            twin = GalerkinRom(mesh, nu, self.RHO, pod_pair[0],
+                               pod_pair[1], bc_u, bc_v,
+                               pyfvm.ConvectionScheme.Central,
+                               pressure_projection=True,
+                               projection_dt=self.DT)
+            f_u, f_v = rom.rhs(a_u, a_v, nu)
+            r_u, r_v = twin.rhs(0.0, a_u, a_v)
+            rel = max(np.linalg.norm(f_u - r_u) / np.linalg.norm(r_u),
+                      np.linalg.norm(f_v - r_v) / np.linalg.norm(r_v))
+            self.assertLess(rel, self.RHS_TOLERANCE)
+
+    def test_re_trajectory_finite(self):
+        # End-to-end advance at the interpolated viscosity through
+        # parameter_fn (the machinery integration smoke; accuracy lives
+        # in the rhs contract).  Frozen BCs - no bc_refresh needed.
+        rng = np.random.default_rng(4)
+        mesh, _, (snap_u, snap_v), _, fit, field_fit, rom = \
+            self._re_parametrized_m1(
+                rng, parameter_fn=lambda t: math.sqrt(
+                    self.NU * self.NU_EXTRA))
+        initial = pyfvm.VectorField(mesh, "initial")
+        initial.u.to_numpy()[:] = snap_u[0]
+        initial.v.to_numpy()[:] = snap_v[0]
+        rom.set_state_from_fields(initial)
+        rom.advance(0.0, self.DT, 200)
         self.assertTrue(np.isfinite(rom.a_u).all())
         self.assertTrue(np.isfinite(rom.a_v).all())
 

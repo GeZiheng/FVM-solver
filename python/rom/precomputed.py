@@ -31,12 +31,14 @@ with the joint coefficient state ``a = [a_u, a_v]``:
 
 Everything is sampled in f-space (the rhs values already carry the
 ``M_r^-1`` factor), so the online model needs no mass matrix and no
-pyfvm import.  Scope: fixed boundary conditions, plus a KNOWN boundary
-parameter joined to the quadratic design (``parameter_samples``/
-``parameter_bc`` offline, ``parameter_fn`` online - Phase 6 validation
-cases, the D1 mechanism) and a live ``bc_refresh`` for the pressure
-solves; arbitrary time-dependent BCs still need the boundary term
-factored out (registered follow-up).  Non-Central convection makes
+pyfvm import.  Scope: fixed boundary conditions, plus a KNOWN parameter
+joined to the quadratic design as a single extra coordinate
+(``parameter_samples`` with ``parameter_bc`` (a live boundary value) or
+``parameter_mu`` (a dynamic viscosity, Re-parametrized ROM) offline,
+``parameter_fn`` online - Phase 6 validation cases, the D1 mechanism)
+and a live ``bc_refresh`` for the pressure solves; arbitrary
+time-dependent BCs still need the boundary term factored out
+(registered follow-up).  Non-Central convection makes
 ``f_np`` only piecewise quadratic (a warning is emitted).
 
 Two online consumers (Phase 6.5b/6.5c):
@@ -191,10 +193,12 @@ def make_fit_samples(a_u_snapshots, a_v_snapshots, parameter=None,
             POD window (the attractor region the ROM will explore).
         parameter: optional (S,) known-parameter values aligned with the
             snapshot rows (Phase 6 validation cases: a time-dependent
-            boundary value such as cos(omega t)).  The parameter is
+            boundary value such as cos(omega t); Re-parametrized ROM:
+            the sampled viscosity mu = 1/Re).  The parameter is
             perturbed with the same graded scheme and returned as a
-            third array; pass ``parameter_samples``/``parameter_bc`` to
-            the fit functions to include it in the joint design.
+            third array; pass it with the matching hook
+            (``parameter_samples`` + ``parameter_bc`` or
+            ``parameter_mu``) to include it in the joint design.
         n_samples: total number of samples; default ``2 * n_features``
             of the joint quadratic design (>= that count is required by
             :func:`fit_reduced_operators`).
@@ -250,11 +254,44 @@ def make_fit_samples(a_u_snapshots, a_v_snapshots, parameter=None,
     return out_u, out_v, out_p
 
 
+def _checked_parameter_samples(parameter_samples, n_rows, parameter_bc,
+                               parameter_mu):
+    """Validate the known-parameter pairing shared by the three sampling
+    functions; returns the normalized (n_rows,) array or None.
+
+    ``parameter_samples`` (the known parameter's value per sample row)
+    must be paired with EXACTLY ONE consumption hook: ``parameter_bc``
+    (a live boundary value refreshed per sampled assembly, Phase 6
+    validation cases) or ``parameter_mu`` (``value -> mu``, the dynamic
+    viscosity overridden per sampled assembly, the Re-parametrized ROM).
+    The parameter is a single design coordinate, so both hooks together
+    are ambiguous and a lone hook (no samples to consume) is meaningless.
+    """
+    if parameter_samples is None:
+        if parameter_bc is not None or parameter_mu is not None:
+            raise ValueError(
+                "parameter_bc/parameter_mu need parameter_samples "
+                "(the per-sample values they consume)")
+        return None
+    if (parameter_bc is None) == (parameter_mu is None):
+        raise ValueError(
+            "parameter_samples must be paired with exactly one of "
+            "parameter_bc / parameter_mu (the parameter is a single "
+            "design coordinate: both hooks together are ambiguous, "
+            "neither leaves the sampled column unused)")
+    samples = np.asarray(parameter_samples, dtype=np.float64)
+    if samples.shape != (n_rows,):
+        raise ValueError(
+            f"parameter_samples must have shape ({n_rows},), got "
+            f"{samples.shape}")
+    return samples
+
+
 def projected_pressure_snapshots(mesh, mu, rho, pod_u, pod_v, bc_u, bc_v,
                                  bc_p, convection, a_u_snapshots,
                                  a_v_snapshots, dt_p, corrections=None,
                                  solver_config=None, parameter_samples=None,
-                                 parameter_bc=None):
+                                 parameter_bc=None, parameter_mu=None):
     """Per-state projection-solution pressures at snapshot coefficients
     (Phase 6.5c D3): the pressure basis must span the solutions the
     online ROM actually computes, and FOM (converged) pressure snapshots
@@ -272,7 +309,10 @@ def projected_pressure_snapshots(mesh, mu, rho, pod_u, pod_v, bc_u, bc_v,
     ``parameter_bc(value)`` is called before each row's projection so
     the sampled pressures see the same boundary state the online ROM
     will; the basis then spans the projection solutions across the
-    parameter range.
+    parameter range.  ``parameter_mu`` (Re-parametrized ROM) instead
+    overrides the dynamic viscosity per row (``value -> mu``), so the
+    basis spans the projection solutions across the parameter range's
+    viscosities; exactly one hook accompanies ``parameter_samples``.
     """
     import pyfvm as fvm  # lazy
 
@@ -283,16 +323,9 @@ def projected_pressure_snapshots(mesh, mu, rho, pod_u, pod_v, bc_u, bc_v,
         raise ValueError(
             f"a_u/a_v snapshots must share the row count, got "
             f"{a_u_snapshots.shape} vs {a_v_snapshots.shape}")
-    if (parameter_samples is None) != (parameter_bc is None):
-        raise ValueError("parameter_samples and parameter_bc must be "
-                         "given together")
-    if parameter_samples is not None:
-        parameter_samples = np.asarray(parameter_samples, dtype=np.float64)
-        if parameter_samples.shape != (a_u_snapshots.shape[0],):
-            raise ValueError(
-                f"parameter_samples must have shape "
-                f"({a_u_snapshots.shape[0]},), got "
-                f"{parameter_samples.shape}")
+    parameter_samples = _checked_parameter_samples(
+        parameter_samples, a_u_snapshots.shape[0], parameter_bc,
+        parameter_mu)
     modes_u = np.asarray(pod_u.modes, dtype=np.float64)
     n_cells = modes_u.shape[1]
     velocity = fvm.VectorField(mesh, "snap_velocity")
@@ -304,12 +337,14 @@ def projected_pressure_snapshots(mesh, mu, rho, pod_u, pod_v, bc_u, bc_v,
     for i, (a_u, a_v) in enumerate(zip(a_u_snapshots, a_v_snapshots)):
         if parameter_bc is not None:
             parameter_bc(parameter_samples[i])
+        mu_row = (mu if parameter_mu is None
+                  else parameter_mu(parameter_samples[i]))
         velocity.u.to_numpy()[:] = pod_u.mean + a_u @ modes_u
         velocity.v.to_numpy()[:] = pod_v.mean + a_v @ np.asarray(
             pod_v.modes, dtype=np.float64)
         fvm.compute_mass_flux(mesh, velocity, rho, bc_u, bc_v, flux, opts)
         pressure.to_numpy()[:] = 0.0
-        fvm.pressure_projection(mesh, rho, mu, convection, bc_u, bc_v,
+        fvm.pressure_projection(mesh, rho, mu_row, convection, bc_u, bc_v,
                                 bc_p, velocity, pressure, flux,
                                 solver_config=cfg, dt=dt_p,
                                 corrections=opts)
@@ -324,7 +359,7 @@ def fit_reduced_operators(mesh, mu, rho, pod_u, pod_v, bc_u, bc_v,
                           pressure_basis=None, corrections=None,
                           holdout_samples=24, holdout_tolerance=1e-10,
                           rng=None, parameter_samples=None,
-                          parameter_bc=None):
+                          parameter_bc=None, parameter_mu=None):
     """Fit the precomputed reduced operators on a fixed-BC case.
 
     Args:
@@ -351,6 +386,14 @@ def fit_reduced_operators(mesh, mu, rho, pod_u, pod_v, bc_u, bc_v,
             quadratic exactness; the max relative error must stay below
             ``holdout_tolerance`` or RuntimeError is raised.
         rng: optional numpy Generator for the holdout draw.
+        parameter_samples, parameter_bc, parameter_mu: a known parameter
+            joined to the quadratic design (single extra coordinate);
+            ``parameter_samples`` carries its per-row value and exactly
+            one hook consumes it - ``parameter_bc(value)`` refreshes the
+            live BC fields before each sampled assembly (Phase 6
+            validation cases), ``parameter_mu(value)`` overrides the
+            dynamic viscosity (Re-parametrized ROM).  Requires an
+            external ``pressure_basis``.
 
     Returns:
         :class:`ReducedOperatorFit` with fit diagnostics attached.
@@ -384,21 +427,14 @@ def fit_reduced_operators(mesh, mu, rho, pod_u, pod_v, bc_u, bc_v,
             f"a_u/a_v samples must be row-aligned with widths "
             f"({r_u}, {r_v}), got {a_u_samples.shape} vs "
             f"{a_v_samples.shape}")
-    if (parameter_samples is None) != (parameter_bc is None):
-        raise ValueError("parameter_samples and parameter_bc must be "
-                         "given together")
+    parameter_samples = _checked_parameter_samples(
+        parameter_samples, a_u_samples.shape[0], parameter_bc,
+        parameter_mu)
     if parameter_samples is not None:
-        parameter_samples = np.asarray(parameter_samples,
-                                       dtype=np.float64)
-        if parameter_samples.shape != (a_u_samples.shape[0],):
-            raise ValueError(
-                f"parameter_samples must have shape "
-                f"({a_u_samples.shape[0]},), got "
-                f"{parameter_samples.shape}")
         if pressure_basis is None:
             raise ValueError(
-                "the boundary parameter needs an external pressure_basis "
-                "(the internal affine closure is fixed-BC only)")
+                "a known parameter needs an external pressure_basis "
+                "(the internal affine closure is fixed-parameter only)")
 
     n_a = r_u + r_v + (0 if parameter_samples is None else 1)
     n_features = 1 + n_a + n_a * (n_a + 1) // 2
@@ -411,11 +447,26 @@ def fit_reduced_operators(mesh, mu, rho, pod_u, pod_v, bc_u, bc_v,
     # field (the caller-owned pattern of the oracle hook).  With a
     # boundary parameter, parameter_bc(value) sets the live BC fields
     # before each assembly - the sampled operator then varies with the
-    # parameter exactly as the online ROM's C++ solves will.
+    # parameter exactly as the online ROM's C++ solves will.  With a
+    # viscosity parameter the sampler is rebuilt whenever the row's mu
+    # changes (GalerkinRom only stores mu - its reduced mass matrices
+    # are mu-independent - so the rebuild refreshes state, it does not
+    # re-derive anything).
     pressure_field = fvm.ScalarField(mesh, "fit_pressure")
-    sampler = GalerkinRom(mesh, mu, rho, pod_u, pod_v, bc_u, bc_v,
-                          convection, corrections=corrections,
+    current_mu = float(mu)
+    sampler = GalerkinRom(mesh, current_mu, rho, pod_u, pod_v, bc_u,
+                          bc_v, convection, corrections=corrections,
                           pressure=pressure_field)
+
+    def set_sampler_mu(mu_value):
+        nonlocal current_mu, sampler
+        value = float(mu_value)
+        if value != current_mu:
+            current_mu = value
+            sampler = GalerkinRom(mesh, value, rho, pod_u, pod_v,
+                                  bc_u, bc_v, convection,
+                                  corrections=corrections,
+                                  pressure=pressure_field)
 
     def sample_all(u_samples, v_samples, params=None):
         f_u = np.empty((u_samples.shape[0], r_u))
@@ -424,6 +475,8 @@ def fit_reduced_operators(mesh, mu, rho, pod_u, pod_v, bc_u, bc_v,
         for i, (a_u, a_v) in enumerate(zip(u_samples, v_samples)):
             if parameter_bc is not None:
                 parameter_bc(params[i])
+            if parameter_mu is not None:
+                set_sampler_mu(parameter_mu(params[i]))
             f_u[i], f_v[i] = sampler.rhs(0.0, a_u, a_v)
         return f_u, f_v
 
@@ -548,11 +601,18 @@ def fit_reduced_operators(mesh, mu, rho, pod_u, pod_v, bc_u, bc_v,
         # difference up to rounding: b^np is pressure-independent).  With
         # a boundary parameter the difference is parameter-independent
         # too (b^np's parameter dependence cancels), so one fixed
-        # parameter value pins the BC state for the whole block.
+        # parameter value pins the BC state for the whole block.  With a
+        # viscosity parameter the difference is likewise mu-independent
+        # (the pressure force term and the reduced mass matrices carry
+        # no mu), so the sampler is pinned back to the top-level mu
+        # after the per-row mu sweep of sample_all; the joint fit
+        # absorbs the parameter's zero-pressure dependence instead.
         a_ref_u = np.zeros(r_u)
         a_ref_v = np.zeros(r_v)
         if parameter_bc is not None:
             parameter_bc(parameter_samples[0])
+        if parameter_mu is not None:
+            set_sampler_mu(mu)
         pressure_field.to_numpy()[:] = 0.0
         ref_u, ref_v = sampler.rhs(0.0, a_ref_u, a_ref_v)
         for k in range(rank_p):
@@ -639,7 +699,8 @@ def fit_rhie_chow_fields(mesh, mu, rho, pod_u, pod_v, bc_u, bc_v,
                          convection, a_u_samples, a_v_samples,
                          corrections=None, holdout_samples=8,
                          holdout_tolerance=1e-10, rng=None,
-                         parameter_samples=None, parameter_bc=None):
+                         parameter_samples=None, parameter_bc=None,
+                         parameter_mu=None):
     """Fit the Rhie-Chow cell-field coefficients on a fixed-BC case.
 
     Samples the public assembly chain (``compute_mass_flux`` +
@@ -656,6 +717,10 @@ def fit_rhie_chow_fields(mesh, mu, rho, pod_u, pod_v, bc_u, bc_v,
     parameter, ``parameter_bc(value)`` is called before each sampled
     assembly and the parameter joins the quadratic design (the diagonal
     stays affine, the residual stays quadratic in the augmented vector).
+    ``parameter_mu`` instead overrides the dynamic viscosity per sampled
+    assembly (Re-parametrized ROM): a_P stays affine and r_np stays
+    quadratic in the augmented vector (a, mu) - the diffusion term is
+    linear in mu.  Exactly one hook accompanies ``parameter_samples``.
     """
     import pyfvm as fvm  # lazy, like every sampler path in this module
 
@@ -665,17 +730,9 @@ def fit_rhie_chow_fields(mesh, mu, rho, pod_u, pod_v, bc_u, bc_v,
     n_cells = modes_u.shape[1]
     a_u_samples = np.asarray(a_u_samples, dtype=np.float64)
     a_v_samples = np.asarray(a_v_samples, dtype=np.float64)
-    if (parameter_samples is None) != (parameter_bc is None):
-        raise ValueError("parameter_samples and parameter_bc must be "
-                         "given together")
-    if parameter_samples is not None:
-        parameter_samples = np.asarray(parameter_samples,
-                                       dtype=np.float64)
-        if parameter_samples.shape != (a_u_samples.shape[0],):
-            raise ValueError(
-                f"parameter_samples must have shape "
-                f"({a_u_samples.shape[0]},), got "
-                f"{parameter_samples.shape}")
+    parameter_samples = _checked_parameter_samples(
+        parameter_samples, a_u_samples.shape[0], parameter_bc,
+        parameter_mu)
     n_a = a_u_samples.shape[1] + modes_v.shape[0] \
         + (0 if parameter_samples is None else 1)
     n_features = 1 + n_a + n_a * (n_a + 1) // 2
@@ -695,6 +752,8 @@ def fit_rhie_chow_fields(mesh, mu, rho, pod_u, pod_v, bc_u, bc_v,
         for i, (a_u, a_v) in enumerate(zip(u_samples, v_samples)):
             if parameter_bc is not None:
                 parameter_bc(params[i])
+            mu_row = (mu if parameter_mu is None
+                      else parameter_mu(params[i]))
             u = pod_u.mean + a_u @ modes_u
             v = pod_v.mean + a_v @ modes_v
             velocity.u.to_numpy()[:] = u
@@ -702,7 +761,7 @@ def fit_rhie_chow_fields(mesh, mu, rho, pod_u, pod_v, bc_u, bc_v,
             fvm.compute_mass_flux(mesh, velocity, rho, bc_u, bc_v, flux)
             for component, bc, field in ((0, bc_u, u), (1, bc_v, v)):
                 s = fvm.assemble_momentum(
-                    mesh, flux, velocity, mu, convection, bc,
+                    mesh, flux, velocity, mu_row, convection, bc,
                     component=component, pressure=zero_pressure,
                     bc_p=fvm.BoundaryField(mesh))
                 au = np.bincount(s.rows, weights=s.vals * field[s.cols],
