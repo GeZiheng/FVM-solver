@@ -25,13 +25,15 @@ coefficients finite, projection round-trip) and asserts nothing
 physical.  --re-sweep/--re-target switch to the Re-parametrized flow
 (one windowed FOM collection per sweep Reynolds number feeding a joint
 fit with nu = 1/Re as the known parameter, online advance at the
-held-out target Reynolds number against a fresh FOM reference).
+held-out target Reynolds number against a fresh FOM reference; the
+coefficient / error and Strouhal-spectrum curves go to CSV under
+output/<case>/, and --frames writes the reconstruction frames).
 
 Run:  python python/examples/vortex_shedding_galerkin.py
       [--grid {coarse,medium,fine}] [--dt DT] [--end-time T] [--re RE]
       [--snap-every K] [--window-frac F] [--rank R] [--dt-rom DT]
       [--projection] [--precomputed] [--pressure-basis]
-      [--pressure-rank RP] [--reduced-pressure] [--timing]
+      [--pressure-rank RP] [--reduced-pressure] [--timing] [--frames N]
       [--re-sweep RE1,RE2,...] [--re-target RE_T] [--test]
 """
 
@@ -41,7 +43,7 @@ import time
 
 import numpy as np
 
-from _common import fvm, report_test, write_results
+from _common import fvm, report_test, write_csv, write_results
 
 from rom import SnapshotCollector, pod_decompose
 from rom.galerkin import GalerkinRom
@@ -150,6 +152,18 @@ def window_start(count, window_frac):
     return int(count * (1.0 - window_frac))
 
 
+def snapshot_rows(n_fom, snap_dt, dt_rom, n_steps):
+    """Recorded ROM rows (0-based) matching FOM snapshots m = 1..n_fom-1.
+
+    The record holds n_steps rows at t0 + n*dt_rom; snapshot m sits at
+    t0 + m*snap_dt and takes the row nearest in time, clamped to the
+    first and last record (a dt_rom of two snap_dt or more would
+    otherwise reach behind the first row).
+    """
+    return np.array([max(1, min(round(m * snap_dt / dt_rom), n_steps)) - 1
+                     for m in range(1, n_fom)], dtype=np.intp)
+
+
 def run_re_parametrized(args, res):
     """--re-sweep flow (Re-parametrized ROM, the Phase 6.4 registered
     item): one windowed FOM collection per sweep Re feeds ONE joint fit
@@ -162,7 +176,8 @@ def run_re_parametrized(args, res):
     run's first window snapshot, and is compared against that run's
     snapshots and force-coefficient metrics - diagnostics only, no
     physical assertions (same evidence protocol as the fixed-Re
-    variants)."""
+    variants).  Outputs: the coefficient / error and Strouhal-spectrum
+    curves as CSV, and with --frames the reconstruction frames."""
     rho = 1.0
     dt_rom = args.dt if args.dt_rom is None else args.dt_rom
 
@@ -236,23 +251,24 @@ def run_re_parametrized(args, res):
     initial = fvm.VectorField(mesh, "rom_initial")
     initial.u.to_numpy()[:] = target.u[t_first]
     initial.v.to_numpy()[:] = target.v[t_first]
-    roms = [("re-param M1",
+    # The tag names the variant's curve CSV columns and --frames prefix.
+    roms = [("re-param M1", "m1",
              ReducedPressureRom(fit, field_fit, mesh, rho, bc_u, bc_v,
                                 bc_p, dt_rom, solver_config=p_cfg,
                                 parameter_fn=lambda t: nu_target))]
     if args.reduced_pressure:
-        roms.append(("re-param M2",
+        roms.append(("re-param M2", "m2",
                      ReducedPressureRom(fit, field_fit, mesh, rho,
                                         bc_u, bc_v, bc_p, dt_rom,
                                         solver_config=p_cfg,
                                         reduced_solve=True,
                                         parameter_fn=lambda t: nu_target)))
-    for _, rom_obj in roms:
+    for _, _, rom_obj in roms:
         rom_obj.set_state_from_fields(initial)
     n_steps = round((target.times[-1] - t0) / dt_rom)
 
     hists = []
-    for name, rom_obj in roms:
+    for name, tag, rom_obj in roms:
         tic = time.perf_counter() if args.timing else None
         rec_times, a_u_hist, a_v_hist = rom_obj.advance(
             t0, dt_rom, n_steps, record_every=1)
@@ -260,28 +276,42 @@ def run_re_parametrized(args, res):
             print(f"timing ROM {name:<11}: "
                   f"{(time.perf_counter() - tic) / n_steps * 1000.0:7.1f} "
                   f"ms/step ({n_steps} steps)")
-        hists.append((name, rec_times, a_u_hist, a_v_hist))
-    rec_times = hists[0][1]
+        hists.append((name, tag, rec_times, a_u_hist, a_v_hist))
+    rec_times = hists[0][2]
     print(f"target Re = {args.re_target:g}: ROM advanced {n_steps} RK4 "
           f"steps of dt = {dt_rom} (t in [{t0:.2f}, "
           f"{rec_times[-1]:.2f}])")
 
     # Diagnostics against the target run (same protocol as the fixed-Re
     # variants: St from the a_1 oscillation, err|FOM meaned over the
-    # last 20% of the record against the nearest target snapshot).
+    # last 20% of the record against the nearest target snapshot).  The
+    # collector stacks its snapshots on every field access, so the
+    # stacked target fields are taken out once here.
     snap_dt = args.dt * args.snap_every
     tail0 = int(0.8 * rec_times.size)
+    t_fom = target.times[t_first:]
+    target_u = target.u
+    target_v = target.v
 
-    def tail_err(a_uh, a_vh):
-        errs = []
-        for row in range(tail0, rec_times.size):
-            idx = min(t_first + round((rec_times[row] - t0) / snap_dt),
-                      len(target) - 1)
-            errs.append(relative_velocity_error(
-                pod_u.mean + a_uh[row] @ pod_u.modes,
-                pod_v.mean + a_vh[row] @ pod_v.modes,
-                target.u[idx], target.v[idx]))
-        return float(np.mean(errs))
+    def nearest_snapshot(row):
+        """Target snapshot nearest to ROM record row ``row``."""
+        return min(t_first + round((rec_times[row] - t0) / snap_dt),
+                   len(target) - 1)
+
+    def state_error(a_u_row, a_v_row, idx):
+        """Relative L2 velocity error of a reconstructed ROM state
+        against target snapshot ``idx``."""
+        return relative_velocity_error(
+            pod_u.mean + a_u_row @ pod_u.modes,
+            pod_v.mean + a_v_row @ pod_v.modes,
+            target_u[idx], target_v[idx])
+
+    series = {}
+    for _, tag, _, a_u_hist, a_v_hist in hists:
+        series[tag] = [
+            state_error(a_u_hist[row], a_v_hist[row],
+                        nearest_snapshot(row))
+            for row in range(rec_times.size)]
 
     try:
         st, cd_mean, cl_amp, peaks = periodic_metrics(target_history)
@@ -291,19 +321,89 @@ def run_re_parametrized(args, res):
         print(f"target FOM St: not established ({exc})")
     print(f"{'variant':>12} {'St(a1 FFT)':>12} {'std(a1)':>12} "
           f"{'err|FOM(tail)':>14}")
-    for name, _, a_u_hist, a_v_hist in hists:
+    for name, tag, _, a_u_hist, a_v_hist in hists:
         print(f"{name:>12} "
               f"{coefficient_strouhal(rec_times, a_u_hist[:, 0]):12.4f} "
               f"{np.std(a_u_hist[:, 0]):12.3e} "
-              f"{tail_err(a_u_hist, a_v_hist):14.4f}"
+              f"{float(np.mean(series[tag][tail0:])):14.4f}"
               f"   (mean over the last 20%, vs nearest FOM snapshot)")
     if len(hists) == 2:
-        rel_u = (np.linalg.norm(hists[1][2] - hists[0][2])
-                 / np.linalg.norm(hists[0][2]))
-        rel_v = (np.linalg.norm(hists[1][3] - hists[0][3])
+        rel_u = (np.linalg.norm(hists[1][3] - hists[0][3])
                  / np.linalg.norm(hists[0][3]))
+        rel_v = (np.linalg.norm(hists[1][4] - hists[0][4])
+                 / np.linalg.norm(hists[0][4]))
         print(f"M2 vs M1 trajectory rel dev: u {rel_u:.3e}, "
               f"v {rel_v:.3e}")
+
+    # Curve CSVs at the snapshot cadence, ROM and FOM on one time column:
+    # row m <-> target snapshot t_first + m.  m = 0 is the seed state
+    # (the projected seed snapshot, the same for every variant); the
+    # other rows take the recorded ROM row nearest to the snapshot time.
+    fom_a_u = pod_u.project(target_u[t_first:])
+    fom_a_v = pod_v.project(target_v[t_first:])
+    n_fom = t_fom.size
+    rows = snapshot_rows(n_fom, snap_dt, dt_rom, n_steps)
+    columns = {"t": t_fom}
+    for comp, fom_a in (("u", fom_a_u), ("v", fom_a_v)):
+        for k in range(fom_a.shape[1]):
+            columns[f"fom_{comp}{k + 1:02d}"] = fom_a[:, k]
+    for _, tag, _, a_u_hist, a_v_hist in hists:
+        for comp, a_hist, fom_a in (("u", a_u_hist, fom_a_u),
+                                    ("v", a_v_hist, fom_a_v)):
+            a_snap = np.vstack((fom_a[0], a_hist[rows]))
+            for k in range(a_hist.shape[1]):
+                columns[f"{tag}_{comp}{k + 1:02d}"] = a_snap[:, k]
+        columns[f"{tag}_err"] = np.concatenate(
+            ([state_error(fom_a_u[0], fom_a_v[0], t_first)],
+             np.asarray(series[tag])[rows]))
+    stem = (f"reparam_sweep{'-'.join(f'{re:g}' for re in res)}"
+            f"_target{args.re_target:g}")
+    write_csv(CASE_DIR, f"{stem}.csv", columns)
+
+    # Strouhal spectrum of the mean-removed first coefficients on the
+    # snapshot times after the seed row (an exact decimation of the ROM
+    # record when dt_rom divides snap_dt, with the bins of the full-rate
+    # St printed above); the amplitudes are |rfft| / N so ROM and FOM
+    # are comparable.
+    def amplitude(a_column):
+        signal = np.asarray(a_column, dtype=np.float64)
+        return np.abs(np.fft.rfft(signal - signal.mean())) / signal.size
+
+    if n_fom > 2:
+        spectrum = {"st": np.fft.rfftfreq(n_fom - 1, d=snap_dt)
+                    * DIAMETER / U_INF,
+                    "fom_u01": amplitude(fom_a_u[1:, 0]),
+                    "fom_v01": amplitude(fom_a_v[1:, 0])}
+        for _, tag, _, _, _ in hists:
+            spectrum[f"{tag}_u01"] = amplitude(columns[f"{tag}_u01"][1:])
+            spectrum[f"{tag}_v01"] = amplitude(columns[f"{tag}_v01"][1:])
+        write_csv(CASE_DIR, f"{stem}.spectrum.csv", spectrum)
+
+    if args.frames > 0:
+        # ROM reconstructions at recorded rows plus the matching target
+        # snapshots (same times), as in the single-Re frame block, under
+        # a reparam_ prefix so the two flows never overwrite each other.
+        stride = max(1, len(rec_times) // args.frames)
+        frame_velocity = fvm.VectorField(mesh, "rom_frame")
+        fom_velocity = fvm.VectorField(mesh, "fom_frame")
+        frame_roms = [rom + hist[3:] for rom, hist in zip(roms, hists)]
+        for row in list(range(0, len(rec_times), stride))[:args.frames]:
+            for _, tag, rom_obj, a_u_hist, a_v_hist in frame_roms:
+                rom_obj.a_u = a_u_hist[row].copy()
+                rom_obj.a_v = a_v_hist[row].copy()
+                frame_u, frame_v = rom_obj.reconstruct_arrays()
+                frame_velocity.u.to_numpy()[:] = frame_u
+                frame_velocity.v.to_numpy()[:] = frame_v
+                write_results(mesh, frame_velocity, None, CASE_DIR,
+                              f"reparam_rom_{tag}_{row:04d}.vtu",
+                              scalars={},
+                              vectors={"velocity": frame_velocity})
+            idx = nearest_snapshot(row)
+            fom_velocity.u.to_numpy()[:] = target_u[idx]
+            fom_velocity.v.to_numpy()[:] = target_v[idx]
+            write_results(mesh, fom_velocity, None, CASE_DIR,
+                          f"reparam_fom_{row:04d}.vtu", scalars={},
+                          vectors={"velocity": fom_velocity})
 
 
 def main():
@@ -357,8 +457,10 @@ def main():
                              "variant's advance")
     parser.add_argument("--frames", type=int, default=0,
                         help="write the first N ROM reconstruction frames "
-                             "(both variants with --projection) plus the "
-                             "FOM snapshots at the same times as .vtu "
+                             "(both variants with --projection; the "
+                             "--re-sweep flow writes its M1 / M2 variants "
+                             "under a reparam_ prefix) plus the FOM "
+                             "snapshots at the same times as .vtu "
                              "(0 disables; ignored with --test)")
     parser.add_argument("--re-sweep", type=str, default=None,
                         help="Re-parametrized ROM flow (the Phase 6.4 "
@@ -411,8 +513,6 @@ def main():
         if args.test:
             parser.error("--test is not supported with --re-sweep (the "
                          "shedding limit cycle needs the full horizon)")
-        if args.frames:
-            parser.error("--frames is not supported with --re-sweep")
         if args.projection or args.precomputed or args.pressure_basis:
             parser.error("--projection/--precomputed/--pressure-basis "
                          "are single-Re variants (the sweep flow always "

@@ -181,7 +181,8 @@ Deferred/rejected：`examples/` per-case 可执行文件、JSON case 配置、�
 - ✅ **6.5c M1 压力入基 ROM（2026-11-17 完成）** — `pyfvm.pressure_projection_from_fields` 绑定（外部 Rhie–Chow 场直调 `correctPressure`，C++ 数值内核零改动，同输入同方程 3.6e-12/8.4e-14）+ 单元场系数精确重构（a_P 仿射/r_np 二次，留出 1.1e-12）+ `ReducedPressureRom` 逐 stage 全量压力解（源项 g₀+G·Ψᵀ(p−p̄)；两处 D3 修订：压力基取投影解快照、g₀ 必须作用）。涡街 T=250：err|FOM 尾 20% 均值 **0.0087**（投影 0.0021、零压 0.1173）、St **0.1600**（FOM 0.1593，与投影一致）、std(a₁) **2.646**（投影 2.668）、**15000 步全程稳定**（闭包 225 步发散的对照）；成本 67–106 ms/步 = 1.5–2.3× vs 投影（154–175），残差成本即全量压力解。机制与证据见 [`docs/rom.md`](docs/rom.md) §压力响应的演进。
 - ✅ **6.5c M2 约化压力解（2026-11-18 完成，两项门槛如实未达并文档化）** — `correctPressure` 可选导出面 `PressureSystemExport*`（唯一触 `Pressure.cpp` 的改动；导出**未消元** N×N 第一遍系统、默认路径逐位不变——均值中心化 POD 测试空间自行消去纯 Neumann 零空间，一条契约统一两族 BC）+ 绑定 `pressure_projection_from_fields(return_systems=True)` + `ReducedPressureRom(reduced_solve=True)`（`A_r = Ψ A_p Ψᵀ`、`b_r = Ψ(b_p − A_p p̄)`、r_p×r_p 稠密解、COO 模式缓存）。涡街 T=250（r=16、r_p=16）：err|FOM **0.0040**（M1 0.0087）、St **0.1600**（FOM 0.1593，与 M1 四位一致）、15000 步稳定、成本 **29.5 ms/步 = M1 的 2.0×**；**轨迹门（vs M1 ≤1e-3 → 实测 7.3e-2，r_p=24 上探 2.3e-2，地板=crossOut 状态依赖+Galerkin-vs-L² 累积而非截断单项——两轨迹在同一极限环上）与成本门（<10 → 29.5，逐 stage 地板=场重构+C++ 导出+numpy 投影）未达，裁定与分解见 [`docs/rom.md`](docs/rom.md) §压力响应的演进（M2 小节）；执行记录：[`.agents/plans/phase6-5c-m2-reduced-pressure-solve.md`](.agents/plans/phase6-5c-m2-reduced-pressure-solve.md)。
 - ✅ **验证算例扩容（2026-11-20 完成）** — Stokes 振荡板（纯 Neumann 真实算例 + 时变 BC + 近满降阶）与后向台阶启动瞬态（定态吸引子 + 分离流 SU2 几何）补齐 ROM 验证的中间形态；顺势落地 6.5b 登记的 **D1 边界参数机制**（γ(t)=cos(ωt) 作为已知坐标并入二次拟合：离线 `parameter_samples`/`parameter_bc` 贯穿采样侧、在线 `parameter_fn` 逐 stage 求值，默认路径逐位不变——Re 参数化 ROM 的最小实例）；机制排序完整谱：Stokes 四变体同档（∇p≈0 仅剩离散泄漏）、BFS 零压失锁（err 1.91）而投影/M1/M2 全部恢复（err ~0.024、x_r 偏差 ≤0.44%）；执行期发现投影变体的 RK4 稳定边界（2.5–5× FOM dt）与 holdout 度量细化（消失分量伪影）；证据见 [`docs/rom.md`](docs/rom.md) §验证算例扩容，执行记录：[`.agents/plans/phase6-rom-validation-cases.md`](.agents/plans/phase6-rom-validation-cases.md)。
-- ✅ **Re 参数化 ROM（2026-11-24 完成，6.4 登记项收尾）** — ν = 1/Re 复用 γ 机制的单一已知坐标槽位（`parameter_mu`：value→μ、与 `parameter_bc` 恰好其一配对；rhs 对 (a, ν) 二次多重线性 → 联合二次设计机器精度复原，零 C++/绑定改动），驱动 `vortex_shedding_galerkin.py` 的 `--re-sweep`/`--re-target` 在多个 Re 上联合拟合（union POD 基）、held-out 插值 Re 在线推进；sweep {80,100,120} → target 110（coarse、T=250、r=16、r_p=32、M1+M2）：15000 步双变体稳定、rhs 级插值 2.2e-4、ROM St 0.1600 vs FOM 0.1640（−2.4%，频率锁 Re≈100 锚）；**轨迹门（err 尾段 ≤2× 固定 Re 基准 0.0087）如实未达 ~11×**（实测 0.1986，相位漂移主导——velocity-only union 基在当前 sweep 间距的实测地板）；rp16 发散教训：三吸引子压力流形使 r_p=16（能量 0.9901）于 t≈120 发散、sweep 流程默认 r_p=32（长视界验证不可省）。机制与证据见 [`docs/rom.md`](docs/rom.md) §Re 参数化 ROM；执行记录：[`.agents/plans/phase6-re-parametrized-rom.md`](.agents/plans/phase6-re-parametrized-rom.md)。
+- ✅ **Re 参数化 ROM（2026-11-24 完成，6.4 登记项收尾）** — ν = 1/Re 复用 γ 机制的单一已知坐标槽位（`parameter_mu`：value→μ、与 `parameter_bc` 恰好其一配对；rhs 对 (a, ν) 二次多重线性 → 联合二次设计机器精度复原，零 C++/绑定改动），驱动 `vortex_shedding_galerkin.py` 的 `--re-sweep`/`--re-target` 在多个 Re 上联合拟合（union POD 基）、held-out 插值 Re 在线推进；sweep {80,100,120} → target 110（coarse、T=250、r=16、r_p=32、M1+M2）：15000 步双变体稳定、rhs 级插值 2.2e-4、ROM St 0.1600 vs FOM 0.1640（−2.4%）；**轨迹门（err 尾段 ≤2× 固定 Re 基准 0.0087）如实未达 ~11×**（实测 0.1986；2026-12-03 诊断：ROM 幅值单调衰减到 FOM 的 75%，成因是联合 POD 基——Re=80 窗口前段的瞬态污染（主导）与插值 Re 的极限环分辨不足（残余），原"幅值正确""频率锁 Re≈100 锚"的结论已撤回，见 [`docs/rom.md`](docs/rom.md) §幅值衰减与成因）；rp16 发散教训：三吸引子压力流形使 r_p=16（能量 0.9901）于 t≈120 发散、sweep 流程默认 r_p=32（长视界验证不可省）。机制与证据见 [`docs/rom.md`](docs/rom.md) §Re 参数化 ROM；执行记录：[`.agents/plans/phase6-re-parametrized-rom.md`](.agents/plans/phase6-re-parametrized-rom.md)。**可视化产物（2026-11-26）**：sweep 流程支持 `--frames`（`reparam_` 前缀的成对 `.vtu`）并总是导出系数/误差与频谱 CSV，证据运行重跑复现——见 [`docs/rom.md`](docs/rom.md) §Re 参数化 ROM。
+- ✅ **cavity 定态 Re 参数化 ROM（稳态 ROM，2026-12-03 完成，门④如实未达）** — `python/examples/cavity_galerkin.py`：POD 基取自一族稳态 FOM 解（共用网格 + npz 缓存，SIMPLE 迭代上限 6000），ν 经 `parameter_mu` 进联合拟合，定态用阻尼牛顿作为降阶稳态右端的零点求出，预测式协议（初值取相邻 sweep Re 态的 log-Re 插值，target 的 FOM 不参与）；128² sweep {100,200,400,800,1600,3200} → target 1000：target 相对 L2 速度误差 **7.75e-3**（可表示性地板 3.76e-3、直接插值相邻 FOM 态 1.65e-2），六条验收门 1/2/3/5/6 通过、门④（≤2×地板）超出 3%；零 C++/绑定/`rom` 包改动，`.vti` + CSV 产物在 `output/cavity_galerkin/`。设计与证据见 [`docs/rom.md`](docs/rom.md) §cavity 定态 Re 参数化 ROM；执行记录：[`.agents/plans/phase6-rom-visualization-cavity-re.md`](.agents/plans/phase6-rom-visualization-cavity-re.md)。
 - **条件触发候选**（Phase 6 后续工作，出现稳定跨会话需求时再立项）：**meshgen MCP**（`mesh_su2` 薄封装，条件同上文 Phase 5 登记项）；**ROM 分析 MCP**（`python/rom/` 的 POD/DMD/快照分析工具封装；含长运行的 `generate_snapshots` 类工具须按 `run_case` 的后台运行/审批语义设计；6.2 开工时一并评估）。
 
 ## Agent 开发环境（harness）
@@ -190,8 +191,8 @@ Deferred/rejected：`examples/` per-case 可执行文件、JSON case 配置、�
 
 harness 的单一出处分为三层：
 
-- 委派策略（routing table、skip threshold、parent-owned responsibilities）：`AGENTS.md` 的 Subagent Policy (Codex & ZCode)。
-- Agent runtime 行为（每个子 agent 的自我简报）：`.codex/agents/*.toml` 与其 ZCode 移植 `.zcode/agents/*.md`（同一简报；ZCode 版用 frontmatter 的 `tools` 白名单替代 Codex 的 sandbox_mode，只读 agent 因此硬性拿不到 MCP 工具）。
+- 委派策略（routing table、代码编辑的默认委派与父直接例外、docs gate、parent-owned responsibilities、ZCode 模型钉定）：`AGENTS.md` 的 Subagent Policy (Codex & ZCode)。
+- Agent runtime 行为（每个子 agent 的自我简报）：`.codex/agents/*.toml` 与其 ZCode 移植 `.zcode/agents/*.md`（同一简报；ZCode 版用 frontmatter 的 `tools` 白名单替代 Codex 的 sandbox_mode，只读 agent 因此硬性拿不到 MCP 工具）及其 Claude Code 移植 `.claude/agents/*.md`（同一简报；只读 agent 白名单为 `Read, Grep, Glob, Bash`，硬性拿不到 MCP 与写工具）。
 - 工作流阶段映射（哪个重构阶段委派给哪个 agent）：`.agents/skills/refactor-code/SKILL.md`；它只引用策略、不复述。
 
 同一条规则出现在第二层即是缺陷：应更新 owning 层并让引用处指向它，而不是维护两份事实。
@@ -208,11 +209,15 @@ harness 的单一出处分为三层：
 .codex/config.toml          — MCP server 注册 + 审批模式
 .codex/agents/*.toml        — explorer / implementer / reviewer / test-triage / docs（glm-5.3-flash）
 .zcode/config.json          — ZCode：同一组 MCP server（`mcp.servers`）
-.zcode/agents/*.md          — 上述五个子 agent 的 ZCode 版（GLM-5.3-Flash；只读 agent 带 tools 白名单）
+.zcode/agents/*.md          — 上述五个子 agent 的 ZCode 版（GLM-5.3-Flash，frontmatter 用带账号前缀的完整模型 id 钉定；只读 agent 带 tools 白名单）
 opencode.json               — OpenCode：skill 路径、同一组 MCP server、V2 permissions 数组（shell deny + run_case 审批）
+.mcp.json                   — Claude Code：同一组 MCP server（两个 build server 设 timeout）
+.claude/settings.json       — Claude Code：permissions（build-and-test 与 openfoam 只读工具 allow、run_case ask、shell deny）
+.claude/agents/fvm-*.md     — 上述五个子 agent 的 Claude Code 版（钉定完整模型 ID 与 effort high；只读 agent 带 tools 白名单）
+.claude/skills/refactor-code/SKILL.md — Claude Code 技能入口：只指向上面的 SKILL.md，不复述
 ```
 
-三个 agent（Codex、OpenCode、ZCode）注册并访问同一份 server 实现；skills 三者共用 `.agents/skills/`（ZCode 原生扫描该目录）。
+四个 agent（Codex、OpenCode、ZCode、Claude Code）注册并访问同一份 server 实现；skills 四者共用 `.agents/skills/`（ZCode 原生扫描该目录；Claude Code 只扫描 `.claude/skills/`，由入口技能转指同一份文件）。
 
 ### 环境与配置要点
 
@@ -223,8 +228,9 @@ opencode.json               — OpenCode：skill 路径、同一组 MCP server�
 - `build_and_test` 返回结构化 JSON：成功含 `ok`/`config`/`build_dir`/`stage`/`tests`/`report`；失败附 `first_error`（按 CMake > ninja `FAILED:` > MSVC `error C<n>` > `error:` > ctest 的优先级取首行）、截断的 `tail` 与 `log_path`——完整未截断 transcript 只写入构建目录的 `build_and_test.log`。`run=application/all` 默认后台执行（`wait=false`，规避客户端 ~300s 工具调用超时）：立即返回 `stage=test-async`，随后轮询 `test_status` 直到 `finished`/`timeout`/`stale`，终态字段与同步路径同构。`run=application` 默认跑 `application_default` 标签子集（5 条，成员在 `CMakeLists.txt`，与 CI 默认一致）；`full=true` 跑整层，或用 `tests` 正则传给 `ctest -R`（子串匹配需 `$` 锚定；空匹配经 `--no-tests=error` 显式失败；与 `full` 互斥）。
 - `build_and_test` 另有可选参数 `cmake_args`（字符串，默认空）：仅接受 `-D<NAME>=<VALUE>` 形式的 token（空白分隔、逐个校验），合法则追加到 cmake configure 命令末尾，非法 token 直接报错——ON 模式选项（如 `-DFVM_BUILD_AMGCL=ON`）的验证通道。
 - `run_status` 的状态为 `running` / `finished` / `failed` / `stale` / `unknown`；`stale` 表示启动器进程已死且没有 `.exitcode`（例如 server 重启），需要重跑 case。启动器 PID 记录在 case 目录的 `.launcher_pid`（`kill -0` + `/proc/<pid>/cmdline` 含 case 路径双重校验，防 PID 复用）。
-- 审批模式记录在 `.codex/config.toml`：当前仅 `run_case` 需要审批；`build_and_test`（含 WSL 实例）免批（副作用仅限仓库内 `build/`、`FVM_BUILD_ROOT` 覆盖指定的构建根与各自 vcpkg 缓存，且持久 implementer 工作流依赖无人工介入的中间编译检查），`openfoam` 的只读工具默认免批；三个只读子 agent（explorer/reviewer/test-triage）的 toml 另有"禁调 `build_and_test`/`run_case`"的指令。OpenCode 侧在 `opencode.json` 对齐同一契约：V2 `permissions` 数组中 `openfoam_run_case` 为 `ask`、其余 openfoam 工具走默认放行，shell 规则 deny 一切 `cmake`/`ctest`/`ninja`/`fvm_tests` 直调（强制走 `build-and-test` MCP 工具）。ZCode 侧在 `.zcode/config.json` 注册同一组 server 并自动连接，但没有 per-tool 审批与 shell deny 机制：`run_case` 需确认改由 AGENTS.md 的行为约定承担（ZCode 会话中调用 `run_case` 前先征得用户同意），shell 直调 cmake/ctest 的禁令同样以 AGENTS.md 指令为准。
+- 审批模式记录在 `.codex/config.toml`：当前仅 `run_case` 需要审批；`build_and_test`（含 WSL 实例）免批（副作用仅限仓库内 `build/`、`FVM_BUILD_ROOT` 覆盖指定的构建根与各自 vcpkg 缓存，且持久 implementer 工作流依赖无人工介入的中间编译检查），`openfoam` 的只读工具默认免批；三个只读子 agent（explorer/reviewer/test-triage）的 toml 另有"禁调 `build_and_test`/`run_case`"的指令。OpenCode 侧在 `opencode.json` 对齐同一契约：V2 `permissions` 数组中 `openfoam_run_case` 为 `ask`、其余 openfoam 工具走默认放行，shell 规则 deny 一切 `cmake`/`ctest`/`ninja`/`fvm_tests` 直调（强制走 `build-and-test` MCP 工具）。ZCode 侧在 `.zcode/config.json` 注册同一组 server 并自动连接，但没有 per-tool 审批与 shell deny 机制：`run_case` 需确认改由 AGENTS.md 的行为约定承担（ZCode 会话中调用 `run_case` 前先征得用户同意），shell 直调 cmake/ctest 的禁令同样以 AGENTS.md 指令为准。Claude Code 侧在 `.claude/settings.json` 用 permissions 强制同一契约：`mcp__openfoam__run_case` 为 `ask`（ask 优先于 allow），`build-and-test`（含 WSL 实例）的全部工具与 openfoam 六个只读工具为 `allow`，直调 `cmake`/`ctest`/`ninja`/`*fvm_tests*` 的 Bash 与 PowerShell 命令为 `deny`。
 - openfoam 字段映射假定结构网格：`nx*ny` 必须等于网格单元数，`grid[j][i] = cell j*nx+i`，面通量从 OpenFOAM 的 owner→neighbour 约定转换到本项目的 `+x/+y` 约定。
+- Claude Code 侧的三处差异：`.mcp.json` 注册的 server 首次使用须在会话里批准一次（`claude mcp list` 即使在会话里已批准后仍可能显示 Pending approval，连接状态以会话内 `/mcp` 为准），`permissions.allow` 在工作区信任后生效；主会话里超过两分钟的 MCP 调用自动转为后台任务，结果以任务通知返回（子 agent 内的调用保持阻塞），server 单线程，重复调用只会排队重跑；两个 build server 因此注册 `timeout: 21600000`（毫秒）——Claude Code 对 stdio server 默认 30 分钟无响应即按空闲中止，而 server 在构建/测试期间不发 progress，per-server `timeout` 同时是空闲判定下限与单次调用硬上限，取 6 h ≥ server 自身同步路径上限之和（env 300 s + configure 1800 s + build 1800 s + 同步 application 14400 s），保证总由 server 先返回结构化结果。
 
 ### 手工验证
 
@@ -234,6 +240,12 @@ harness 自身还没有自动化测试（计划覆盖字典解析器、`extract_
 python -m py_compile .agents\mcp\build_and_test_server.py .agents\mcp\openfoam_server.py .agents\mcp\openfoam_fields.py
 # 纯函数冒烟：直接导入模块，不需要 WSL
 python -c "import sys; sys.path.insert(0, r'.agents/mcp'); import openfoam_fields, openfoam_server; print('import ok')"
+# Claude Code 侧
+python -m json.tool .mcp.json > $null; python -m json.tool .claude\settings.json > $null
+claude plugin validate .claude\agents
+claude plugin validate .claude\skills
+claude mcp list                    # 项目 server 可能显示 Pending approval，连接状态以会话内 /mcp 为准
+# 子 agent 实际模型：会话内 /tasks 的行，或 %USERPROFILE%\.claude\projects\<project>\<session>\subagents\agent-*.meta.json 的 model 字段
 ```
 
 marker 宿主隔离自检（伪造异宿主 running marker，确认本宿主忽略）：
@@ -249,13 +261,14 @@ build-and-test 的分层与异步路径（`run=unit` 同步、`run=application` 
 ### 扩展规则
 
 - 新的 MCP 工具与其 schema 一起加进所属 server；可复用的 OpenFOAM 文本解析放进 `openfoam_fields.py`，且必须保持无 WSL/subprocess/I/O，以维持可单测性。
-- server 保持纯标准库 Python、stdio 上的换行分隔 JSON-RPC；`.codex/config.toml`、`opencode.json` 与 `.zcode/config.json` 注册的入口（`python .agents/mcp/<server>.py`）必须始终可用。
+- server 保持纯标准库 Python、stdio 上的换行分隔 JSON-RPC；`.codex/config.toml`、`opencode.json`、`.zcode/config.json` 与 `.mcp.json` 注册的入口（`python .agents/mcp/<server>.py`）必须始终可用。
 - harness 源码仅 ASCII；面向 agent 的文档跟随所在文件的语言（中文以外的术语保留英文）。
 
 ### 已知局限 / 计划项
 
 - 只读子 agent 的本地命令受沙箱约束，但 MCP 工具在沙箱外运行；Codex 侧已通过 toml 指令禁调 `build_and_test`/`run_case`（软约束），硬性的 per-agent 工具白名单待 Codex 机制验证后再引入。ZCode 侧已通过 `.zcode/agents/*.md` 的 `tools: [Read, Bash]` 白名单硬性裁剪（MCP 工具与写工具均不可见），Bash 只读语义仍靠 agent 指令约束。
 - `build-and-test-wsl` 首次 vcpkg 引导在慢网络下可能超过 configure 的 1800s 超时（实测：vcpkg 自带的 Linux cmake ~62MB 直连 ~8KB/s 即触发）。该引导是一次性的，且文件可预置：在 Windows 侧（有代理）下载同名文件放入 `~/vcpkg/downloads/` 即被 vcpkg 按 SHA 校验直接采用（本次的 cmake/doctest/eigen/pybind11/patchelf 均以此方式完成）；`VCPKG_DOWNLOADS` 亦可指向共享缓存。已缓存后 WSL 构建与 Windows 同量级。
+- Claude Code 侧同理：`.claude/agents/fvm-*.md` 的 `tools: Read, Grep, Glob, Bash` 白名单硬性裁剪（MCP 与写工具不可见），Bash 只读语义仍靠 agent 指令约束。shell deny 中 `*fvm_tests*` 是子串匹配（与 `opencode.json` 的 `*fvm_tests*` 相同），会连带拦下命令文本里含该字样的任何 Bash 命令（包括提到 `pyfvm_tests` 的；Read/Grep 工具不受影响）；Bash/PowerShell deny 只匹配命令文本，路径形式或 `sh -c` 包裹不受限，不是安全边界。
 
 ## 文档索引
 

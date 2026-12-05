@@ -1,0 +1,27 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__build-and-test__*",
+      "mcp__build-and-test-wsl__*",
+      "mcp__openfoam__run_status",
+      "mcp__openfoam__summarize_log",
+      "mcp__openfoam__list_cases",
+      "mcp__openfoam__extract_fields",
+      "mcp__openfoam__find_source",
+      "mcp__openfoam__read_source"
+    ],
+    "ask": [
+      "mcp__openfoam__run_case"
+    ],
+    "deny": [
+      "Bash(cmake *)",
+      "Bash(ctest *)",
+      "Bash(ninja *)",
+      "Bash(*fvm_tests*)",
+      "PowerShell(cmake *)",
+      "PowerShell(ctest *)",
+      "PowerShell(ninja *)",
+      "PowerShell(*fvm_tests*)"
+    ]
+  }
+}

@@ -10,10 +10,19 @@ import sys
 import tempfile
 from pathlib import Path
 
+import numpy as np
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import _path  # noqa: F401,E402
 
 import pyfvm as fvm
+
+
+def output_path(case_dir, filename):
+    """Path of ``filename`` under output/<case_dir>/ (created on demand)."""
+    output_dir = Path(__file__).resolve().parent / "output" / case_dir
+    output_dir.mkdir(parents=True, exist_ok=True)
+    return output_dir / filename
 
 
 def write_results(mesh, velocity, pressure, case_dir, filename,
@@ -25,21 +34,49 @@ def write_results(mesh, velocity, pressure, case_dir, filename,
     pressure/velocity fields; pass them explicitly to override (an
     unused standard field then stays None).  Returns the output path.
     """
-    output_dir = Path(__file__).resolve().parent / "output" / case_dir
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output_path = output_dir / filename
+    path = output_path(case_dir, filename)
     if scalars is None:
         scalars = {"pressure": pressure}
     if vectors is None:
         vectors = {"velocity": velocity}
     if filename.endswith(".vtu"):
-        fvm.write_vtu(str(output_path), mesh, scalars, vectors)
+        fvm.write_vtu(str(path), mesh, scalars, vectors)
     elif filename.endswith(".vti"):
-        fvm.write_vti(str(output_path), mesh, scalars, vectors)
+        fvm.write_vti(str(path), mesh, scalars, vectors)
     else:
         raise ValueError(f"unsupported VTK extension: {filename}")
-    print(f"Wrote {output_path}")
-    return output_path
+    print(f"Wrote {path}")
+    return path
+
+
+def write_csv(case_dir, filename, columns):
+    """Write named equal-length columns as a CSV under output/<case_dir>/.
+
+    ``columns`` is an ordered ``{name: 1-D array}`` mapping: insertion
+    order is the column order and the first row is the header.  Returns
+    the output path.
+
+    Raises:
+        ValueError: if ``columns`` is empty, a column is not 1-D, or the
+            columns differ in length.
+    """
+    names = list(columns)
+    if not names:
+        raise ValueError("write_csv needs at least one column")
+    data = [np.asarray(columns[name], dtype=np.float64) for name in names]
+    for name, column in zip(names, data):
+        if column.ndim != 1:
+            raise ValueError(f"write_csv column {name!r} must be 1-D, got "
+                             f"shape {column.shape}")
+    if len({column.size for column in data}) != 1:
+        raise ValueError("write_csv columns must share one length, got "
+                         + ", ".join(f"{name} {column.size}"
+                                     for name, column in zip(names, data)))
+    path = output_path(case_dir, filename)
+    np.savetxt(str(path), np.column_stack(data), delimiter=",",
+               fmt="%.10e", header=",".join(names), comments="")
+    print(f"Wrote {path}")
+    return path
 
 
 def frame_interval(steps, every=50, max_frames=50):

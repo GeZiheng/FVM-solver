@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "build-and-test": {
+      "type": "stdio",
+      "command": "python",
+      "args": [".agents/mcp/build_and_test_server.py"],
+      "timeout": 21600000
+    },
+    "build-and-test-wsl": {
+      "type": "stdio",
+      "command": "wsl.exe",
+      "args": ["-e", "bash", "-lc", "exec python3 .agents/mcp/build_and_test_server.py"],
+      "timeout": 21600000
+    },
+    "openfoam": {
+      "type": "stdio",
+      "command": "python",
+      "args": [".agents/mcp/openfoam_server.py"]
+    }
+  }
+}
