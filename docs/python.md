@@ -90,7 +90,7 @@ rom（`python/rom/`，纯 Python 包、非 pyfvm 绑定；契约、算法与证�
 
 基础与解析基准 Python 算例的用途、参数与运行方式见 README.md 的“示例”。
 
-- `cavity.py` 支持 `--re {100,400,1000,3200}`，用 Ghia et al. (1982) 中心线数据做 L∞/L2 对照，`--test` 启用精度断言。`--re 3200`（Phase 5.3-1）为 256×256 大算例：外容差放宽至 2e-5、迭代上限 3000、本机冷态约 80 min，Ghia 3200 u 表的 y=0.4531 文献伪值按勘误先例修正并从度量剔除（见 `docs/numerical.md`）。`--backend/--method` 与 `--p-backend/--p-method` 分别指定动量/压力线性求解器（AMGCL 性能 showcase 用，对照数据记录在 `docs/numerical.md`）。
+- `cavity.py` 支持 `--re {100,400,1000,3200}`，用 Ghia et al. (1982) 中心线数据做 L∞/L2 对照，`--test` 启用精度断言。对流格式固定为 Central——Phase 2 校准结论：**Upwind 的数值扩散是 Re=400 的主要误差限制**（此结论原先只记在 `AGENTS.md`，2026-12-06 迁入；docs 内没有逐项对照数据）。`--re 3200`（Phase 5.3-1）为 256×256 大算例：外容差放宽至 2e-5、迭代上限 3000、本机冷态约 80 min，Ghia 3200 u 表的 y=0.4531 文献伪值按勘误先例修正并从度量剔除（见 `docs/numerical.md`）。`--backend/--method` 与 `--p-backend/--p-method` 分别指定动量/压力线性求解器（AMGCL 性能 showcase 用，对照数据记录在 `docs/numerical.md`）。
 - `poiseuille.py` 检验平面 Poiseuille 的充分发展抛物线剖面与压降斜率。
 - `stokes_oscillating.py` 检验 Stokes 第二问题的周期稳态解；非测试模式全程每 50 步写一帧（`--frames-every K`，0 关闭），序列覆盖起振到周期稳态。
 - `mesh_su2.py` 是 Phase B 算例共享的纯 Python SU2 文本生成 helper，提供 `l_shaped_bfs_grid(n)`、`cylinder_rectangle_grid(...)`（O-4 多块：极坐标核心 + 8 个张量块，块间共享坐标池逐点共形）与 `sheared_channel(n, shear)`；生成文本经 `examples/_common.py` 的 `read_su2_text` 临时落盘后交给 `read_su2`。

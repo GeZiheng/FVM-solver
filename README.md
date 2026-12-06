@@ -191,7 +191,7 @@ Deferred/rejected：`examples/` per-case 可执行文件、JSON case 配置、�
 
 harness 的单一出处分为三层：
 
-- 委派策略（routing table、代码编辑的默认委派与父直接例外、docs gate、parent-owned responsibilities、ZCode 模型钉定）：`AGENTS.md` 的 Subagent Policy (Codex & ZCode)。
+- 委派策略（routing table、代码编辑的默认委派与父直接例外、docs gate、parent-owned responsibilities、ZCode 模型钉定）：`AGENTS.md` 的 Subagent Policy。
 - Agent runtime 行为（每个子 agent 的自我简报）：`.codex/agents/*.toml` 与其 ZCode 移植 `.zcode/agents/*.md`（同一简报；ZCode 版用 frontmatter 的 `tools` 白名单替代 Codex 的 sandbox_mode，只读 agent 因此硬性拿不到 MCP 工具）及其 Claude Code 移植 `.claude/agents/*.md`（同一简报；只读 agent 白名单为 `Read, Grep, Glob, Bash`，硬性拿不到 MCP 与写工具）。
 - 工作流阶段映射（哪个重构阶段委派给哪个 agent）：`.agents/skills/refactor-code/SKILL.md`；它只引用策略、不复述。
 
