@@ -203,7 +203,7 @@ Deferred/rejected：`examples/` per-case 可执行文件、JSON case 配置、�
 harness 的单一出处分为三层：
 
 - 委派策略（路由表、代码编辑的默认委派与父直接例外、文档门槛、父 agent 保留职责、ZCode 模型钉定）：`AGENTS.md` 的「子 agent 策略」。
-- Agent runtime 行为（每个子 agent 的自我简报）：`.codex/agents/*.toml` 与其 ZCode 移植 `.zcode/agents/*.md`（同一简报；ZCode 版用 frontmatter 的 `tools` 白名单替代 Codex 的 sandbox_mode，只读 agent 因此硬性拿不到 MCP 工具）及其 Claude Code 移植 `.claude/agents/*.md`（同一简报；只读 agent 白名单为 `Read, Grep, Glob, Bash`，硬性拿不到 MCP 与写工具）。
+- Agent runtime 行为（每个子 agent 的自我简报）：`.codex/agents/*.toml`、ZCode 移植 `.zcode/agents/*.md`（用 frontmatter `tools` 白名单替代 Codex 的 `sandbox_mode`，只读 agent 硬性拿不到 MCP 工具）、Claude Code 移植 `.claude/agents/*.md`（只读 agent 白名单 `Read, Grep, Glob, Bash`，硬性拿不到 MCP 与写工具）与 Antigravity 移植 `.agents/plugins/fvm-harness/agents/*.md`（`subagent: true`、`mainAgent: false`；只读 agent 白名单 `[read_file, run_command]` 硬性剥离写工具与 MCP，`fvm-docs` 白名单 `[read_file, edit_file, write_file]` 硬性剥离 shell 与 MCP）。
 - 工作流阶段映射（哪个重构阶段委派给哪个 agent）：`.agents/skills/refactor-code/SKILL.md`；它只引用策略、不复述。
 
 同一条规则出现在第二层即是缺陷：应更新 owning 层并让引用处指向它，而不是维护两份事实。
@@ -216,6 +216,12 @@ harness 的单一出处分为三层：
   openfoam_server.py         — openfoam MCP server（WSL OpenFOAM-14 驱动）
   openfoam_fields.py         — 纯 ascii 解析 + 字段重映射（无 WSL、无 subprocess、无 I/O）
   openfoam/                  — make_of_case.sh、of_log_summary.py 等辅助脚本；tests/ 计划中
+.agents/plugins/fvm-harness/
+  plugin.json               — Antigravity 工作区插件清单（name: fvm-harness）
+  mcp_config.json           — Antigravity：同一组 MCP server（cwd: "../../.."，不设 type/timeout）
+  hooks.json                — Antigravity：PreToolUse 护栏入口
+  hooks/pre_tool_guard.py   — 纯标准库 guard（deny cmake/ctest/ninja/fvm_tests；force_ask run_case）
+  agents/fvm-*.md           — 上述五个子 agent 的 Antigravity 版（无第三方 model/effort 字段）
 .agents/skills/refactor-code/SKILL.md — 四阶段代码改动工作流（中文）
 .codex/config.toml          — MCP server 注册 + 审批模式
 .codex/agents/*.toml        — explorer / implementer / reviewer / test-triage / docs（glm-5.3-flash）
@@ -228,7 +234,7 @@ opencode.json               — OpenCode：skill 路径、同一组 MCP server�
 .claude/skills/refactor-code/SKILL.md — Claude Code 技能入口：只指向上面的 SKILL.md，不复述
 ```
 
-四个 agent（Codex、OpenCode、ZCode、Claude Code）注册并访问同一份 server 实现；skills 四者共用 `.agents/skills/`（ZCode 原生扫描该目录；Claude Code 只扫描 `.claude/skills/`，由入口技能转指同一份文件）。
+五个 agent（Codex、OpenCode、ZCode、Claude Code、Antigravity）注册并访问同一份 server 实现；skills 五者共用 `.agents/skills/`（ZCode 与 Antigravity 原生扫描该目录；Claude Code 只扫描 `.claude/skills/`，由入口技能转指同一份文件）。
 
 ### 环境与配置要点
 
@@ -239,9 +245,11 @@ opencode.json               — OpenCode：skill 路径、同一组 MCP server�
 - `build_and_test` 返回结构化 JSON：成功含 `ok`/`config`/`build_dir`/`stage`/`tests`/`report`；失败附 `first_error`（按 CMake > ninja `FAILED:` > MSVC `error C<n>` > `error:` > ctest 的优先级取首行）、截断的 `tail` 与 `log_path`——完整未截断 transcript 只写入构建目录的 `build_and_test.log`。`run=application/all` 默认后台执行（`wait=false`，规避客户端 ~300s 工具调用超时）：立即返回 `stage=test-async`，随后轮询 `test_status` 直到 `finished`/`timeout`/`stale`，终态字段与同步路径同构。`run=application` 默认跑 `application_default` 标签子集（5 条，成员在 `CMakeLists.txt`，与 CI 默认一致）；`full=true` 跑整层，或用 `tests` 正则传给 `ctest -R`（子串匹配需 `$` 锚定；空匹配经 `--no-tests=error` 显式失败；与 `full` 互斥）。
 - `build_and_test` 另有可选参数 `cmake_args`（字符串，默认空）：仅接受 `-D<NAME>=<VALUE>` 形式的 token（空白分隔、逐个校验），合法则追加到 cmake configure 命令末尾，非法 token 直接报错——ON 模式选项（如 `-DFVM_BUILD_AMGCL=ON`）的验证通道。
 - `run_status` 的状态为 `running` / `finished` / `failed` / `stale` / `unknown`；`stale` 表示启动器进程已死且没有 `.exitcode`（例如 server 重启），需要重跑 case。启动器 PID 记录在 case 目录的 `.launcher_pid`（`kill -0` + `/proc/<pid>/cmdline` 含 case 路径双重校验，防 PID 复用）。
-- 审批模式记录在 `.codex/config.toml`：当前仅 `run_case` 需要审批；`build_and_test`（含 WSL 实例）免批（副作用仅限仓库内 `build/`、`FVM_BUILD_ROOT` 覆盖指定的构建根与各自 vcpkg 缓存，且持久 implementer 工作流依赖无人工介入的中间编译检查），`openfoam` 的只读工具默认免批；三个只读子 agent（explorer/reviewer/test-triage）的 toml 另有"禁调 `build_and_test`/`run_case`"的指令。OpenCode 侧在 `opencode.json` 对齐同一契约：V2 `permissions` 数组中 `openfoam_run_case` 为 `ask`、其余 openfoam 工具走默认放行，shell 规则 deny 一切 `cmake`/`ctest`/`ninja`/`fvm_tests` 直调（强制走 `build-and-test` MCP 工具）。ZCode 侧在 `.zcode/config.json` 注册同一组 server 并自动连接，但没有 per-tool 审批与 shell deny 机制：`run_case` 需确认改由 AGENTS.md 的行为约定承担（ZCode 会话中调用 `run_case` 前先征得用户同意），shell 直调 cmake/ctest 的禁令同样以 AGENTS.md 指令为准。Claude Code 侧在 `.claude/settings.json` 用 permissions 强制同一契约：`mcp__openfoam__run_case` 为 `ask`（ask 优先于 allow），`build-and-test`（含 WSL 实例）的全部工具与 openfoam 六个只读工具为 `allow`，直调 `cmake`/`ctest`/`ninja`/`*fvm_tests*` 的 Bash 与 PowerShell 命令为 `deny`。
+- 审批模式记录在 `.codex/config.toml`：当前仅 `run_case` 需要审批；`build_and_test`（含 WSL 实例）免批（副作用仅限仓库内 `build/`、`FVM_BUILD_ROOT` 覆盖指定的构建根与各自 vcpkg 缓存，且持久 implementer 工作流依赖无人工介入的中间编译检查），`openfoam` 的只读工具默认免批；三个只读子 agent（explorer/reviewer/test-triage）的 toml 另有"禁调 `build_and_test`/`run_case`"的指令。OpenCode 侧在 `opencode.json` 对齐同一契约：V2 `permissions` 数组中 `openfoam_run_case` 为 `ask`、其余 openfoam 工具走默认放行，shell 规则 deny 一切 `cmake`/`ctest`/`ninja`/`fvm_tests` 直调（强制走 `build-and-test` MCP 工具）。ZCode 侧在 `.zcode/config.json` 注册同一组 server 并自动连接，但没有 per-tool 审批与 shell deny 机制：`run_case` 需确认改由 AGENTS.md 的行为约定承担（ZCode 会话中调用 `run_case` 前先征得用户同意），shell 直调 cmake/ctest 的禁令同样以 AGENTS.md 指令为准。Claude Code 侧在 `.claude/settings.json` 用 permissions 强制同一契约：`mcp__openfoam__run_case` 为 `ask`（ask 优先于 allow），`build-and-test`（含 WSL 实例）的全部工具与 openfoam 六个只读工具为 `allow`，直调 `cmake`/`ctest`/`ninja`/`*fvm_tests*` 的 Bash 与 PowerShell 命令为 `deny`。Antigravity 侧通过工作区插件 `.agents/plugins/fvm-harness/hooks.json` + `hooks/pre_tool_guard.py`（`PreToolUse`）对齐同一契约：`run_command` 直调 `cmake`/`ctest`/`ninja`（含复合命令与引号路径）或含 `fvm_tests` 返回 `deny`，`call_mcp_tool`（lazy）与 `mcp_*`（eager）两种形态下命中 `openfoam` `run_case`（含插件前缀 `fvm-harness_openfoam`）返回 `force_ask`，其余工具放行。
 - openfoam 字段映射假定结构网格：`nx*ny` 必须等于网格单元数，`grid[j][i] = cell j*nx+i`，面通量从 OpenFOAM 的 owner→neighbour 约定转换到本项目的 `+x/+y` 约定。
 - Claude Code 侧的三处差异：`.mcp.json` 注册的 server 首次使用须在会话里批准一次（`claude mcp list` 即使在会话里已批准后仍可能显示 Pending approval，连接状态以会话内 `/mcp` 为准），`permissions.allow` 在工作区信任后生效；主会话里超过两分钟的 MCP 调用自动转为后台任务，结果以任务通知返回（子 agent 内的调用保持阻塞），server 单线程，重复调用只会排队重跑；两个 build server 因此注册 `timeout: 21600000`（毫秒）——Claude Code 对 stdio server 默认 30 分钟无响应即按空闲中止，而 server 在构建/测试期间不发 progress，per-server `timeout` 同时是空闲判定下限与单次调用硬上限，取 6 h ≥ server 自身同步路径上限之和（env 300 s + configure 1800 s + build 1800 s + 同步 application 14400 s），保证总由 server 先返回结构化结果。
+- Antigravity 侧的差异：工作区插件 `.agents/plugins/fvm-harness/` 中的 MCP server 会自动加插件前缀命名（实测为 `fvm-harness_build-and-test`、`fvm-harness_build-and-test-wsl`、`fvm-harness_openfoam`）；`mcp_config.json` 仅接受 `command`/`args`/`cwd`/`env`/`disabled`/`variables`（不支持 `type`/`timeout`），三者统一设 `"cwd": "../../.."` 解析到仓库根，且不设 `FVM_MCP_SYNC_ONLY=1`（保持 `run=application/all` 后台异步 + `test_status` 轮询）；`agents/fvm-*.md` 不写第三方 `model:`/`effort:` frontmatter，由父 agent 在调用 `invoke_subagent` 时通过 `Model="flash"` 选择轻量档位（Orchestrator 模式下阶段 2 由执行模型直接改代码，不叠套 `fvm-implementer`，只读与文档子 agent 仍按需委派做上下文/权限隔离）；Antigravity 单条规则文件上限为 24,000 字节，`AGENTS.md` 须保持在 24 KB 以内以免末尾被静默截断。
+- ZCode 模型钉定探针验证：ZCode 的钉定在 2026-12-11 改指 `account:bigmodel-individual-coding-plan/GLM-5.3-Flash$high`（主机上已没有 `bigmodel-api` 这个 provider），当日已在全新会话中验证五个孪生定义各做一次无工具探针全部完成，`model_usage` 中最新 `query_source='subagent'` 行均写入预期的 `provider_id`/`model_id` 与 `variant=high`（该测量不覆盖 Codex 一侧）。agent 定义在会话启动时只读取一次，账号、钉定或档位变更后须在全新会话跑一次无工具探针，并在 ZCode 本地的 `~/.zcode/cli/db/db.sqlite` 的 `model_usage` 表核实（查私有副本——先把 `db.sqlite`、再把 `db.sqlite-wal` 复制到临时目录；对在线库以 `?immutable=1` 打开会忽略 `-wal` 文件）。钉定可写 ZCode 已配置的任意账号，账号失效时以 provider-not-found 报错；历史与探针记录见 `.agents/notes/zcode-model-pin.md`。
 
 ### 手工验证
 
@@ -257,6 +265,9 @@ claude plugin validate .claude\agents
 claude plugin validate .claude\skills
 claude mcp list                    # 项目 server 可能显示 Pending approval，连接状态以会话内 /mcp 为准
 # 子 agent 实际模型：会话内 /tasks 的行，或 %USERPROFILE%\.claude\projects\<project>\<session>\subagents\agent-*.meta.json 的 model 字段
+# Antigravity 侧
+python -m json.tool .agents\plugins\fvm-harness\plugin.json > $null; python -m json.tool .agents\plugins\fvm-harness\mcp_config.json > $null; python -m json.tool .agents\plugins\fvm-harness\hooks.json > $null
+python -m py_compile .agents\plugins\fvm-harness\hooks\pre_tool_guard.py
 ```
 
 marker 宿主隔离自检（伪造异宿主 running marker，确认本宿主忽略）：
@@ -272,7 +283,7 @@ build-and-test 的分层与异步路径（`run=unit` 同步、`run=application` 
 ### 扩展规则
 
 - 新的 MCP 工具与其 schema 一起加进所属 server；可复用的 OpenFOAM 文本解析放进 `openfoam_fields.py`，且必须保持无 WSL/subprocess/I/O，以维持可单测性。
-- server 保持纯标准库 Python、stdio 上的换行分隔 JSON-RPC；`.codex/config.toml`、`opencode.json`、`.zcode/config.json` 与 `.mcp.json` 注册的入口（`python .agents/mcp/<server>.py`）必须始终可用。
+- server 保持纯标准库 Python、stdio 上的换行分隔 JSON-RPC；`.codex/config.toml`、`opencode.json`、`.zcode/config.json`、`.mcp.json` 与 `.agents/plugins/fvm-harness/mcp_config.json` 注册的入口（`python .agents/mcp/<server>.py`）必须始终可用。
 - harness 源码仅 ASCII；面向 agent 的文档跟随所在文件的语言（中文以外的术语保留英文）。
 
 ### 已知局限 / 计划项
@@ -280,6 +291,7 @@ build-and-test 的分层与异步路径（`run=unit` 同步、`run=application` 
 - 只读子 agent 的本地命令受沙箱约束，但 MCP 工具在沙箱外运行；Codex 侧已通过 toml 指令禁调 `build_and_test`/`run_case`（软约束），硬性的 per-agent 工具白名单待 Codex 机制验证后再引入。ZCode 侧已通过 `.zcode/agents/*.md` 的 `tools: [Read, Bash]` 白名单硬性裁剪（MCP 工具与写工具均不可见），Bash 只读语义仍靠 agent 指令约束。
 - `build-and-test-wsl` 首次 vcpkg 引导在慢网络下可能超过 configure 的 1800s 超时（实测：vcpkg 自带的 Linux cmake ~62MB 直连 ~8KB/s 即触发）。该引导是一次性的，且文件可预置：在 Windows 侧（有代理）下载同名文件放入 `~/vcpkg/downloads/` 即被 vcpkg 按 SHA 校验直接采用（本次的 cmake/doctest/eigen/pybind11/patchelf 均以此方式完成）；`VCPKG_DOWNLOADS` 亦可指向共享缓存。已缓存后 WSL 构建与 Windows 同量级。
 - Claude Code 侧同理：`.claude/agents/fvm-*.md` 的 `tools: Read, Grep, Glob, Bash` 白名单硬性裁剪（MCP 与写工具不可见），Bash 只读语义仍靠 agent 指令约束。shell deny 中 `*fvm_tests*` 是子串匹配（与 `opencode.json` 的 `*fvm_tests*` 相同），会连带拦下命令文本里含该字样的任何 Bash 命令（包括提到 `pyfvm_tests` 的；Read/Grep 工具不受影响）；Bash/PowerShell deny 只匹配命令文本，路径形式或 `sh -c` 包裹不受限，不是安全边界。
+- Antigravity 侧同理：只读子 agent 通过 `tools: [read_file, run_command]` 硬性剥离写工具与 MCP，只读 `run_command` 语义靠简报约束；工作区 `PreToolUse` hook（`pre_tool_guard.py`）在脚本异常、超时或非严格 camelCase JSON 输出时会 **fail open**（放行），且同样只检查 `CommandLine` 文本（不构成安全沙箱边界）；子 agent 的 `fvm_tests` 子串检查同样会拦下含该字样的 `run_command`。
 
 ## 文档索引
 

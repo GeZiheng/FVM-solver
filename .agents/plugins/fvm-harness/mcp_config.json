@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "build-and-test": {
+      "command": "python",
+      "args": [".agents/mcp/build_and_test_server.py"],
+      "cwd": "../../.."
+    },
+    "build-and-test-wsl": {
+      "command": "wsl.exe",
+      "args": ["-e", "bash", "-lc", "exec python3 .agents/mcp/build_and_test_server.py"],
+      "cwd": "../../.."
+    },
+    "openfoam": {
+      "command": "python",
+      "args": [".agents/mcp/openfoam_server.py"],
+      "cwd": "../../.."
+    }
+  }
+}

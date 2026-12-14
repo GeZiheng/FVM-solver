@@ -1,0 +1,6 @@
+{
+  "name": "fvm-harness",
+  "displayName": "FVM-solver Harness",
+  "version": "1.0.0",
+  "description": "Project MCP servers (build-and-test, build-and-test-wsl, openfoam), custom subagents, and PreToolUse safety hooks for FVM-solver."
+}
