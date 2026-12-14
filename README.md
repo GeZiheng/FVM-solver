@@ -57,8 +57,8 @@ python/                  — pyfvm bindings (optional, -DFVM_BUILD_PYTHON=ON): p
                            cavity.py, impulsive_couette.py, mesh_su2.py,
                            backward_facing_step.py, cylinder.py),
                            tests/test_pyfvm.py (binding-contract tests = ctest entry pyfvm_tests),
-                           rom/ (offline ROM pipeline: snapshot npz contract v1, POD, exact DMD;
-                           numpy-only core, no pyfvm import),
+                           rom/ (offline ROM pipeline: snapshot npz contract v1, POD, exact DMD,
+                           limit-cycle stationarity diagnostics; numpy-only core, no pyfvm import),
                            overlay-ports/python3 (empty vcpkg port: link against system Python)
 ports/                   — vcpkg overlay port for amgcl (header-only, locked 1.5.0 +
                            SHA512, depends only on eigen3; linked when FVM_BUILD_AMGCL=ON)
@@ -148,11 +148,11 @@ Phase 1–3 为路线图之前的基础：Phase 1 项目骨架（`Mesh`/`Field` 
 - **4.3 任意网格输入与非正交修正（a–c）**：face-first mesh abstraction 双表示（`CartesianMesh`/`UnstructuredMesh`）、SU2 reader + `.vtu` 输出、非正交/偏斜修正 + LSQ 梯度 + 可选 split；斜交梯形 NS 的 OpenFOAM 对照在 NC=8 时 L2 `4.5e-4`（[`docs/numerical.md`](docs/numerical.md)）。Gmsh reader 搁置（SU2-first；重启时共享 `MeshInput` 映射层）。
 - **4.4 Application tests（阶段 A–B）**：cavity Re=100/400/1000（Ghia）、平面 Poiseuille、Stokes 振荡平板、后向台阶 Re=50/100、圆柱 Re=20/40（SU2 → `UnstructuredMesh` → SIMPLE → `.vtu`）；ctest `-L application` 共 8 项。
 
-当前测试基线（计数、按构建模式门控的细节）见 [`AGENTS.md`](AGENTS.md) Project State。
+当前测试基线（计数、按构建模式门控的细节）见 [`AGENTS.md`](AGENTS.md) 的「项目状态」。
 
 ### Phase 5（2026-11-01 商定，分批交付中）
 
-按 5.1 → 5.2 → 5.3 顺序执行。各批次交付日期与执行状态见 [`AGENTS.md`](AGENTS.md) Next Phase；✅ 条目只保留完成标记：
+按 5.1 → 5.2 → 5.3 顺序执行。各批次交付日期与执行状态见 [`AGENTS.md`](AGENTS.md) 的「下一阶段（Phase 6）」；✅ 条目只保留完成标记：
 
 - ✅ **5.1 `BoundaryField` 逐面 Dirichlet 值（Option B）** — 按面 Dirichlet 值进入装配与压力边界系数，解锁空间变化 BC（Taylor–Green 精确解、抛物线入口）。先行——5.3 多数算例依赖它。设计要点见 [`docs/numerical.md`](docs/numerical.md) §BoundaryCondition。
 - ✅ **5.2 AMGCL 线性求解后端** — `FVM_BUILD_AMGCL=ON` 默认关闭、既有 CI 不变。选型依据（vs Hypre）、overlay port 与工厂细节见 [`docs/math.md`](docs/math.md)。
@@ -170,7 +170,7 @@ Deferred/rejected：`examples/` per-case 可执行文件、JSON case 配置、�
 
 ### Phase 6（2026-11-12 商定）：ROM
 
-按 6.1 → 6.2 → 6.3 顺序执行（6.4 可选）。执行状态见 [`AGENTS.md`](AGENTS.md) Next Phase：
+按 6.1 → 6.2 → 6.3 顺序执行（6.4 可选）。执行状态见 [`AGENTS.md`](AGENTS.md) 的「下一阶段（Phase 6）」：
 
 - ✅ **6.1 ROM 快照导出 + POD/DMD 离线管线** — `python/rom/` 包（`SnapshotCollector`/版本化 npz 快照契约 v1、均值中心化 POD、exact DMD、可选绘图；核心仅 numpy，不 import pyfvm）+ `test_rom.py` 7 用例（自动进 `pyfvm_tests`，TG 冒烟端到端）+ 探索驱动脚本 `taylor_green_rom.py`/`vortex_shedding_rom.py`（不注册 application 层）；C++ 内核与 CMake 零改动。DMD St 只诊断不断言；契约与算法细节见 [`docs/rom.md`](docs/rom.md)，脚本用法见 [`docs/python.md`](docs/python.md)。
 - ✅ **6.2 pyfvm 绑定 A/b → 侵入式 Galerkin 离线投影** — `pyfvm.assemble_momentum`（稳态/瞬态装配以 COO 三元组返回，避免 scipy 硬依赖；C++ 内核零改动）；theta 分离恒等式 $A_{\mathrm{tr}} = \theta\,A_{\mathrm{sp}} + \mathrm{diag}(\rho V/\mathrm{dt})$ 由契约测试锁定，设计与证据见 [`docs/rom.md`](docs/rom.md)（2026-11-13 完成）。
@@ -183,15 +183,26 @@ Deferred/rejected：`examples/` per-case 可执行文件、JSON case 配置、�
 - ✅ **验证算例扩容（2026-11-20 完成）** — Stokes 振荡板（纯 Neumann 真实算例 + 时变 BC + 近满降阶）与后向台阶启动瞬态（定态吸引子 + 分离流 SU2 几何）补齐 ROM 验证的中间形态；顺势落地 6.5b 登记的 **D1 边界参数机制**（γ(t)=cos(ωt) 作为已知坐标并入二次拟合：离线 `parameter_samples`/`parameter_bc` 贯穿采样侧、在线 `parameter_fn` 逐 stage 求值，默认路径逐位不变——Re 参数化 ROM 的最小实例）；机制排序完整谱：Stokes 四变体同档（∇p≈0 仅剩离散泄漏）、BFS 零压失锁（err 1.91）而投影/M1/M2 全部恢复（err ~0.024、x_r 偏差 ≤0.44%）；执行期发现投影变体的 RK4 稳定边界（2.5–5× FOM dt）与 holdout 度量细化（消失分量伪影）；证据见 [`docs/rom.md`](docs/rom.md) §验证算例扩容，执行记录：[`.agents/plans/phase6-rom-validation-cases.md`](.agents/plans/phase6-rom-validation-cases.md)。
 - ✅ **Re 参数化 ROM（2026-11-24 完成，6.4 登记项收尾）** — ν = 1/Re 复用 γ 机制的单一已知坐标槽位（`parameter_mu`：value→μ、与 `parameter_bc` 恰好其一配对；rhs 对 (a, ν) 二次多重线性 → 联合二次设计机器精度复原，零 C++/绑定改动），驱动 `vortex_shedding_galerkin.py` 的 `--re-sweep`/`--re-target` 在多个 Re 上联合拟合（union POD 基）、held-out 插值 Re 在线推进；sweep {80,100,120} → target 110（coarse、T=250、r=16、r_p=32、M1+M2）：15000 步双变体稳定、rhs 级插值 2.2e-4、ROM St 0.1600 vs FOM 0.1640（−2.4%）；**轨迹门（err 尾段 ≤2× 固定 Re 基准 0.0087）如实未达 ~11×**（实测 0.1986；2026-12-03 诊断：ROM 幅值单调衰减到 FOM 的 75%，成因是联合 POD 基——Re=80 窗口前段的瞬态污染（主导）与插值 Re 的极限环分辨不足（残余），原"幅值正确""频率锁 Re≈100 锚"的结论已撤回，见 [`docs/rom.md`](docs/rom.md) §幅值衰减与成因）；rp16 发散教训：三吸引子压力流形使 r_p=16（能量 0.9901）于 t≈120 发散、sweep 流程默认 r_p=32（长视界验证不可省）。机制与证据见 [`docs/rom.md`](docs/rom.md) §Re 参数化 ROM；执行记录：[`.agents/plans/phase6-re-parametrized-rom.md`](.agents/plans/phase6-re-parametrized-rom.md)。**可视化产物（2026-11-26）**：sweep 流程支持 `--frames`（`reparam_` 前缀的成对 `.vtu`）并总是导出系数/误差与频谱 CSV，证据运行重跑复现——见 [`docs/rom.md`](docs/rom.md) §Re 参数化 ROM。
 - ✅ **cavity 定态 Re 参数化 ROM（稳态 ROM，2026-12-03 完成，门④如实未达）** — `python/examples/cavity_galerkin.py`：POD 基取自一族稳态 FOM 解（共用网格 + npz 缓存，SIMPLE 迭代上限 6000），ν 经 `parameter_mu` 进联合拟合，定态用阻尼牛顿作为降阶稳态右端的零点求出，预测式协议（初值取相邻 sweep Re 态的 log-Re 插值，target 的 FOM 不参与）；128² sweep {100,200,400,800,1600,3200} → target 1000：target 相对 L2 速度误差 **7.75e-3**（可表示性地板 3.76e-3、直接插值相邻 FOM 态 1.65e-2），六条验收门 1/2/3/5/6 通过、门④（≤2×地板）超出 3%；零 C++/绑定/`rom` 包改动，`.vti` + CSV 产物在 `output/cavity_galerkin/`。设计与证据见 [`docs/rom.md`](docs/rom.md) §cavity 定态 Re 参数化 ROM；执行记录：[`.agents/plans/phase6-rom-visualization-cavity-re.md`](.agents/plans/phase6-rom-visualization-cavity-re.md)。
+- ✅ **Re 参数化涡街 ROM 补救（2026-12-14 完成）** — 驱动 `--re-sweep` 流程新增**定常性护栏**（每个 sweep 成员与 target 运行采集后，力系数历史按 6 块对照末块的 Cl 幅值 / Cd 均值 / 周期，偏离超过 `--stationarity-tol`（默认 2%）即非零退出，不进入拟合——检测 + 拒绝，不自动裁剪；数值逻辑在纯 numpy 的 `python/rom/limit_cycle.py`，含 7 个单测）、sweep 流程 `--rank` 默认 32、对照表新增 `amp%` / `period%` / `envelope` 与 `FOM proj.` 行。证据配置改为定常两成员 sweep {100,120} → target 110（coarse、T=250、r=32、r_p=32、M1+M2）：原配置在 Re=80 即被拒（首块幅值 −24.80%）；幅值比 **98.6% / 97.9%**（旧基 75.6%）、包络 **1.000**、周期偏差 +0.09% / +0.36%；err|FOM 尾段 **M1 0.0083**（过原轨迹门③ 0.0174）、**M2 0.0438**（门③的 2.5 倍，来自约化压力解多出的周期偏差所累积的相位）。代价：Re 覆盖自 80–120 收窄到 100–120，r=32 的推进成本 155.4 / 112.9 ms/步；更密锚点、M2 的 r_p 敏感性、FOM 快照缓存仍为后续候选。复现旧证据须 `--rank 16 --stationarity-tol 0`。机制与证据见 [`docs/rom.md`](docs/rom.md) §Re 参数化 ROM → 补救；执行记录：[`.agents/plans/phase6-re-param-remedy.md`](.agents/plans/phase6-re-param-remedy.md)。
 - **条件触发候选**（Phase 6 后续工作，出现稳定跨会话需求时再立项）：**meshgen MCP**（`mesh_su2` 薄封装，条件同上文 Phase 5 登记项）；**ROM 分析 MCP**（`python/rom/` 的 POD/DMD/快照分析工具封装；含长运行的 `generate_snapshots` 类工具须按 `run_case` 的后台运行/审批语义设计；6.2 开工时一并评估）。
+
+### Phase 7（2026-12-14 登记，候选）：神经 ROM 与神经算子
+
+尚未立项；方向复用 Phase 6 的快照契约 v1（`u/v/p` + `cx/cy`），PyTorch 作为可选依赖（惰性 import，不进入 `python/rom/` 核心与默认 CI 门控）：
+
+- **非侵入式 POD-NN** — 复用现有 POD 基，用 MLP / Neural ODE / 时序网络学习参数映射（如方腔 Re → a）或隐空间系数演化；网格无关、训练轻量，可直接与 `cavity_galerkin.py` 同台对比。
+- **非线性流形（Autoencoder + 隐空间动力学）** — 以卷积/图自编码器替代线性 POD，压低强对流或宽 Re 范围下的可表示性地板。
+- **物理 + 神经网络混合闭包** — 保留 M2 的二次算子与椭圆压力求解框架，仅用轻量网络学习截断模态闭包或跨 Re 残差修正，规避 6.5b 已证实的纯数据外推发散风险、守住长视界稳定性。
+- **2D FNO（规则网格原型）** — 面向笛卡尔算例（方腔、对流-扩散、Taylor–Green、Stokes 等）的稳态或单步神经算子，优先在稳态/快算例上对照 POD-Galerkin 的离线样本成本、精度与毫秒级推理耗时；多步滚动需关注离散守恒性与长期漂移。
+- **非结构网格神经算子（DeepONet / Geo-FNO / GNO）** — 覆盖圆柱涡街（O-4）与后向台阶（L 形）等 SU2 非结构算例：DeepONet 可直接消费快照中的 `(cx, cy)` 坐标，Geo-FNO 学习到规则域的坐标变形，GNO/MeshGraphNet 需接入网格邻接拓扑；须权衡长时程 FOM 采样成本。
 
 ## Agent 开发环境（harness）
 
-本仓库的 agent harness 由三个项目级 MCP server 组成：`build-and-test`、`build-and-test-wsl` 与 `openfoam`。三者都运行在 agent 沙箱之外，这是 WSL 与 vcpkg 操作无需逐次提权就能工作的原因。`build-and-test-wsl` 用 WSL 的 `python3` 启动**同一份** `build_and_test_server.py`（`wsl.exe -e bash -lc "exec python3 .agents/mcp/build_and_test_server.py"`），用于在本地复现 Linux 构建路径（如 CI 才会暴露的 `-fPIC` 链接问题）。使用时机、工具参数与比较纪律见 [`AGENTS.md`](AGENTS.md) 的 MCP Servers 小节。
+本仓库的 agent harness 由三个项目级 MCP server 组成：`build-and-test`、`build-and-test-wsl` 与 `openfoam`。三者都运行在 agent 沙箱之外，这是 WSL 与 vcpkg 操作无需逐次提权就能工作的原因。`build-and-test-wsl` 用 WSL 的 `python3` 启动**同一份** `build_and_test_server.py`（`wsl.exe -e bash -lc "exec python3 .agents/mcp/build_and_test_server.py"`），用于在本地复现 Linux 构建路径（如 CI 才会暴露的 `-fPIC` 链接问题）。使用时机、工具参数与比较纪律见 [`AGENTS.md`](AGENTS.md) 的「MCP 服务器」小节。
 
 harness 的单一出处分为三层：
 
-- 委派策略（routing table、代码编辑的默认委派与父直接例外、docs gate、parent-owned responsibilities、ZCode 模型钉定）：`AGENTS.md` 的 Subagent Policy。
+- 委派策略（路由表、代码编辑的默认委派与父直接例外、文档门槛、父 agent 保留职责、ZCode 模型钉定）：`AGENTS.md` 的「子 agent 策略」。
 - Agent runtime 行为（每个子 agent 的自我简报）：`.codex/agents/*.toml` 与其 ZCode 移植 `.zcode/agents/*.md`（同一简报；ZCode 版用 frontmatter 的 `tools` 白名单替代 Codex 的 sandbox_mode，只读 agent 因此硬性拿不到 MCP 工具）及其 Claude Code 移植 `.claude/agents/*.md`（同一简报；只读 agent 白名单为 `Read, Grep, Glob, Bash`，硬性拿不到 MCP 与写工具）。
 - 工作流阶段映射（哪个重构阶段委派给哪个 agent）：`.agents/skills/refactor-code/SKILL.md`；它只引用策略、不复述。
 
@@ -224,7 +235,7 @@ opencode.json               — OpenCode：skill 路径、同一组 MCP server�
 - `VCPKG_ROOT` 与 `Path` 中的 `ninja.exe` 必须在 agent 会话启动前就绪；前提与构建命令见上文“构建与测试”。
 - `build-and-test-wsl` 的前提在 WSL 默认发行版内：`python3`、`cmake`、`ninja`、C++ 编译器与 Linux vcpkg（env `VCPKG_ROOT`，须在 `~/.profile` 导出——`bash -lc` 看不到 `~/.bashrc` 交互守卫后的 export）；仓库须位于 Windows 盘符下（`wsl.exe` 把 cwd 翻译为 `/mnt/<drive>/...`）。其构建目录为 `build/<config>-agent[-py]-wsl/`（与 Windows 实例隔离，异步 marker 带 `host` 字段互不误回收；无 `host` 字段的旧格式 marker 视为异宿主、不回收）；可选 env `FVM_BUILD_ROOT` 把构建根移到 WSL ext4（`/mnt/<drive>` 上构建偏慢），此时 `log_path` 为绝对路径。
 - `FVM_OF_ALLOWED_ROOTS` 是冒号分隔的绝对 WSL 路径，用于扩大 `run_case` 允许的 `template`/`root` 根；候选路径在 WSL 内经 `realpath` 规范化，符号链接与 `..` 无法逃逸。该检查不是 TOCTOU-free 的；威胁模型是混淆的 agent，不是本地竞争者。
-- 工具副作用：`build_and_test` 写 `build/<config>-agent[-py]/`（WSL 实例写 `build/<config>-agent[-py]-wsl/`，或 `FVM_BUILD_ROOT` 下的同名目录；异步模式另写 `ctest_async.log` 与 `mcp_ctest.json`，无 `host` 字段的旧格式 marker 视为异宿主、不回收），`run_case` 在 WSL 中创建 case 目录并启动 `foamRun`，其余工具全部只读。ascii-only 限制见 [`AGENTS.md`](AGENTS.md) 的 MCP Servers 小节。
+- 工具副作用：`build_and_test` 写 `build/<config>-agent[-py]/`（WSL 实例写 `build/<config>-agent[-py]-wsl/`，或 `FVM_BUILD_ROOT` 下的同名目录；异步模式另写 `ctest_async.log` 与 `mcp_ctest.json`，无 `host` 字段的旧格式 marker 视为异宿主、不回收），`run_case` 在 WSL 中创建 case 目录并启动 `foamRun`，其余工具全部只读。ascii-only 限制见 [`AGENTS.md`](AGENTS.md) 的「MCP 服务器」小节。
 - `build_and_test` 返回结构化 JSON：成功含 `ok`/`config`/`build_dir`/`stage`/`tests`/`report`；失败附 `first_error`（按 CMake > ninja `FAILED:` > MSVC `error C<n>` > `error:` > ctest 的优先级取首行）、截断的 `tail` 与 `log_path`——完整未截断 transcript 只写入构建目录的 `build_and_test.log`。`run=application/all` 默认后台执行（`wait=false`，规避客户端 ~300s 工具调用超时）：立即返回 `stage=test-async`，随后轮询 `test_status` 直到 `finished`/`timeout`/`stale`，终态字段与同步路径同构。`run=application` 默认跑 `application_default` 标签子集（5 条，成员在 `CMakeLists.txt`，与 CI 默认一致）；`full=true` 跑整层，或用 `tests` 正则传给 `ctest -R`（子串匹配需 `$` 锚定；空匹配经 `--no-tests=error` 显式失败；与 `full` 互斥）。
 - `build_and_test` 另有可选参数 `cmake_args`（字符串，默认空）：仅接受 `-D<NAME>=<VALUE>` 形式的 token（空白分隔、逐个校验），合法则追加到 cmake configure 命令末尾，非法 token 直接报错——ON 模式选项（如 `-DFVM_BUILD_AMGCL=ON`）的验证通道。
 - `run_status` 的状态为 `running` / `finished` / `failed` / `stale` / `unknown`；`stale` 表示启动器进程已死且没有 `.exitcode`（例如 server 重启），需要重跑 case。启动器 PID 记录在 case 目录的 `.launcher_pid`（`kill -0` + `/proc/<pid>/cmdline` 含 case 路径双重校验，防 PID 复用）。

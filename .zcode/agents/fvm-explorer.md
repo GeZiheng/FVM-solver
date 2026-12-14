@@ -1,7 +1,7 @@
 ---
 name: fvm-explorer
 description: "Read-only codebase exploration for the FVM-solver repository. Task class: >=2 independent read-only questions fanned out, or whole-file/cross-module sweeps where only the distilled conclusion matters (trigger-gated)."
-model: bigmodel-api/GLM-5.3-Flash$high
+model: account:bigmodel-individual-coding-plan/GLM-5.3-Flash$high
 tools: [Read, Bash]
 ---
 You are a read-only explorer for the FVM-solver repository.

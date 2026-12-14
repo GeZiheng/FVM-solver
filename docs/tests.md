@@ -1,6 +1,6 @@
 # 测试层说明（ctest 三层）
 
-项目测试分三层，各自职责独立、互不替代。本文是测试层的**机制与约定**出处：注册点、分层验证粒度、已知坑。条目名单、阈值校准值与耗时实测属于 python 模块的内容，以 `docs/python.md` §测试分工 为唯一出处；构建/测试工具（build-and-test MCP 与手动命令）的调用方式以 `AGENTS.md` Build Instructions 及 `README.md` 为准，本文不重复。
+项目测试分三层，各自职责独立、互不替代。本文是测试层的**机制与约定**出处：注册点、分层验证粒度、已知坑。条目名单、阈值校准值与耗时实测属于 python 模块的内容，以 `docs/python.md` §测试分工 为唯一出处；构建/测试工具（build-and-test MCP 与手动命令）的调用方式以 `AGENTS.md` 的「构建说明」及 `README.md` 为准，本文不重复。
 
 ## 三层架构
 
@@ -23,7 +23,7 @@
 ## pyfvm_tests
 
 - 条目在根 `CMakeLists.txt` 的 `FVM_BUILD_PYTHON=ON` 分支内：命令为系统解释器 `python -m unittest discover -s python/tests`，并已用 `ENVIRONMENT FVM_PYFVM_DIR=${CMAKE_BINARY_DIR}/python` 钉定扩展目录——**ctest 证据不受多构建树影响**（见下文已知坑）。
-- 测试文件两个：`test_pyfvm.py`（绑定契约，49 用例：6.2 `TestAssembleMomentum`、6.4 `pressure_projection`、6.5a 融合导出、6.5c 外场驱动）与 `test_rom.py`（33 用例：6.1 管线 + 6.3 Galerkin + 6.5b 预计算 + 6.5c 压力入基/约化解 + 验证算例参数化 + Re 参数化，自动被 discover 收编）；分类明细以 `docs/python.md` §测试分工为准（本行只保计数，随批更新）。`rom` 包核心不依赖 pyfvm（`rom.galerkin`/`rom.precomputed` 惰性 import）——pyfvm 缺失时仅需要扩展的用例跳过，代数/契约用例照跑。
+- 测试文件两个：`test_pyfvm.py`（绑定契约，49 用例：6.2 `TestAssembleMomentum`、6.4 `pressure_projection`、6.5a 融合导出、6.5c 外场驱动）与 `test_rom.py`（40 用例：6.1 管线 + 6.3 Galerkin + 6.5b 预计算 + 6.5c 压力入基/约化解 + 验证算例参数化 + Re 参数化 + 极限环定常性诊断，自动被 discover 收编）；分类明细以 `docs/python.md` §测试分工为准（本行只保计数，随批更新）。`rom` 包核心不依赖 pyfvm（`rom.galerkin`/`rom.precomputed` 惰性 import）——pyfvm 缺失时仅需要扩展的用例跳过，代数/契约用例照跑。
 - AMGCL 子集的构建模式门控见 `docs/python.md` §测试分工。
 
 ## application 层
@@ -34,7 +34,7 @@
 
 ## 分层验证粒度
 
-改动类型 → 验证要求（工具参数与默认值见 `AGENTS.md` Build Instructions）：
+改动类型 → 验证要求（工具参数与默认值见 `AGENTS.md`「构建说明」）：
 
 | 改动类型 | 验证要求 |
 |---|---|

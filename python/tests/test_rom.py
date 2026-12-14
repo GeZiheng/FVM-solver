@@ -31,6 +31,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 from rom import SnapshotCollector, dmd, load_snapshots, pod_decompose  # noqa: E402
 from rom.galerkin import GalerkinRom  # noqa: E402
+from rom.limit_cycle import (block_stationarity,  # noqa: E402
+                             local_extrema, oscillation_metrics)
 from rom.precomputed import (PrecomputedGalerkinRom,  # noqa: E402
                              ReducedPressureRom,
                              fit_reduced_operators, fit_rhie_chow_fields,
@@ -127,6 +129,116 @@ class TestDmdAlgebra(unittest.TestCase):
         # amplitudes fit the first snapshot: the reconstruction matches
         # the signal at every sampled time (measured 1.7e-13)
         np.testing.assert_allclose(result.reconstruct(times), X, atol=1e-8)
+
+
+class TestLimitCycle(unittest.TestCase):
+    """Pure-algebra limit-cycle diagnostics on a sinusoid with period
+    6.283 and sample step 0.1 (incommensurate, so the extrema sampling
+    rotates through the grid)."""
+
+    def test_local_extrema(self):
+        maxima, minima = local_extrema([0.0, 3.0, 1.0, 2.0, 5.0, 4.0])
+        np.testing.assert_array_equal(maxima, [1, 4])
+        np.testing.assert_array_equal(minima, [2])
+        self.assertEqual(maxima.dtype, np.intp)
+        self.assertEqual(minima.dtype, np.intp)
+        # fewer than 3 samples: two empty intp arrays
+        maxima, minima = local_extrema([1.0, 2.0])
+        self.assertEqual(maxima.size, 0)
+        self.assertEqual(minima.size, 0)
+        self.assertEqual(maxima.dtype, np.intp)
+        self.assertEqual(minima.dtype, np.intp)
+
+    def test_oscillation_metrics_sinusoid(self):
+        t = np.arange(0, 60, 0.1)
+        s = 3.0 + 2.0 * np.sin(2 * np.pi * t / 6.283)
+        amplitude, period = oscillation_metrics(t, s)
+        # amplitude 2 within 1e-3 relative
+        self.assertAlmostEqual(amplitude, 2.0, delta=2e-3)
+        # period 6.283 within 0.1
+        self.assertAlmostEqual(period, 6.283, delta=0.1)
+
+    def test_block_stationarity_flat(self):
+        t = np.arange(0, 360, 0.1)
+        cl = 0.25 * np.sin(2 * np.pi * t / 6.283)
+        cd = np.full(t.shape, 1.3)
+        res = block_stationarity(t, cl, cd)
+        for name in ("t_start", "t_end", "amplitude", "cd_mean", "period",
+                     "dev_amplitude", "dev_cd_mean", "dev_period"):
+            self.assertEqual(getattr(res, name).shape, (6,), name)
+        # the last block is the reference: its deviation is exactly 0
+        self.assertEqual(res.dev_amplitude[-1], 0.0)
+        self.assertEqual(res.dev_cd_mean[-1], 0.0)
+        self.assertEqual(res.dev_period[-1], 0.0)
+        self.assertEqual(res.t_start[0], t[0])
+        self.assertEqual(res.t_end[-1], t[-1])
+        self.assertLessEqual(np.max(np.abs(res.dev_amplitude)), 1e-3)
+        self.assertLessEqual(np.max(np.abs(res.dev_cd_mean)), 1e-12)
+        self.assertLessEqual(np.max(np.abs(res.dev_period)), 6e-3)
+
+    def test_block_stationarity_flags_amplitude_transient(self):
+        t = np.arange(0, 360, 0.1)
+        # envelope rises linearly from 0.74 to 1.0 over [0, 120]
+        envelope = np.where(t < 120.0, 0.74 + 0.26 * t / 120.0, 1.0)
+        cl = envelope * np.sin(2 * np.pi * t / 6.283)
+        cd = np.full(t.shape, 1.3)
+        res = block_stationarity(t, cl, cd)
+        # the first block still carries part of the amplitude ramp
+        self.assertLess(res.dev_amplitude[0], -0.05)
+        # the settled blocks agree with the reference window
+        for b in (4, 5):
+            self.assertLessEqual(abs(res.dev_amplitude[b]), 1e-3)
+            self.assertLessEqual(abs(res.dev_cd_mean[b]), 1e-12)
+            self.assertLessEqual(abs(res.dev_period[b]), 6e-3)
+        self.assertGreater(res.max_deviation, 0.02)
+
+    def test_block_stationarity_flags_mean_drift(self):
+        t = np.arange(0, 360, 0.1)
+        cl = 0.25 * np.sin(2 * np.pi * t / 6.283)
+        # drag mean falls linearly from 1.3 to 1.0 over [0, 180]
+        cd = np.where(t < 180.0, 1.3 - 0.3 * t / 180.0, 1.0)
+        res = block_stationarity(t, cl, cd)
+        self.assertGreater(res.dev_cd_mean[0], 0.1)
+        for b in (4, 5):
+            self.assertLessEqual(abs(res.dev_cd_mean[b]), 1e-12)
+        self.assertGreater(res.max_deviation, 0.02)
+
+    def test_block_stationarity_flags_period_drift(self):
+        t = np.arange(0, 360, 0.1)
+        # phase-continuous piecewise period: 6.5 before t=180, 6.0 after
+        phi_180 = 2 * np.pi * 180.0 / 6.5
+        phi = np.where(t < 180.0, 2 * np.pi * t / 6.5,
+                       phi_180 + 2 * np.pi * (t - 180.0) / 6.0)
+        cl = 0.25 * np.sin(phi)
+        cd = np.full(t.shape, 1.3)
+        res = block_stationarity(t, cl, cd)
+        # period 6.5 vs the reference 6.0 is about +8.3 percent
+        self.assertGreater(res.dev_period[0], 0.05)
+        self.assertLessEqual(abs(res.dev_period[4]), 6e-3)
+        self.assertGreater(res.max_deviation, 0.02)
+
+    def test_block_stationarity_rejects_short_history(self):
+        t = np.arange(0, 360, 0.1)
+        cl = 0.25 * np.sin(2 * np.pi * t / 6.283)
+        short_t = np.arange(0, 3, 0.1)
+        cases = {
+            "too_few_samples": lambda: block_stationarity(
+                short_t,
+                np.sin(2 * np.pi * short_t / 6.283),
+                np.ones(short_t.size)),
+            "cl_all_zeros": lambda: block_stationarity(
+                t, np.zeros_like(t), np.ones_like(t)),
+            "n_blocks_1": lambda: block_stationarity(
+                t, cl, np.ones_like(t), n_blocks=1),
+            "min_peaks_1": lambda: block_stationarity(
+                t, cl, np.ones_like(t), min_peaks=1),
+            "cd_all_zeros": lambda: block_stationarity(
+                t, cl, np.zeros_like(t)),
+        }
+        for name, call in cases.items():
+            with self.subTest(case=name):
+                with self.assertRaises(ValueError):
+                    call()
 
 
 class TestSnapshotContract(unittest.TestCase):

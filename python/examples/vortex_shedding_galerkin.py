@@ -25,16 +25,21 @@ coefficients finite, projection round-trip) and asserts nothing
 physical.  --re-sweep/--re-target switch to the Re-parametrized flow
 (one windowed FOM collection per sweep Reynolds number feeding a joint
 fit with nu = 1/Re as the known parameter, online advance at the
-held-out target Reynolds number against a fresh FOM reference; the
-coefficient / error and Strouhal-spectrum curves go to CSV under
-output/<case>/, and --frames writes the reconstruction frames).
+held-out target Reynolds number against a fresh FOM reference; every
+sweep member and the target run first pass a stationarity guard --
+check_stationarity splits each POD window into six blocks and rejects
+the run when a block's Cl amplitude, Cd mean or period deviates from
+the last block's by more than --stationarity-tol, 0 disables the
+check; the coefficient / error and Strouhal-spectrum curves go to CSV
+under output/<case>/, and --frames writes the reconstruction frames).
 
 Run:  python python/examples/vortex_shedding_galerkin.py
       [--grid {coarse,medium,fine}] [--dt DT] [--end-time T] [--re RE]
       [--snap-every K] [--window-frac F] [--rank R] [--dt-rom DT]
       [--projection] [--precomputed] [--pressure-basis]
       [--pressure-rank RP] [--reduced-pressure] [--timing] [--frames N]
-      [--re-sweep RE1,RE2,...] [--re-target RE_T] [--test]
+      [--re-sweep RE1,RE2,...] [--re-target RE_T]
+      [--stationarity-tol TOL] [--test]
 """
 
 import argparse
@@ -47,6 +52,7 @@ from _common import fvm, report_test, write_csv, write_results
 
 from rom import SnapshotCollector, pod_decompose
 from rom.galerkin import GalerkinRom
+from rom.limit_cycle import block_stationarity, oscillation_metrics
 from rom.precomputed import (PrecomputedGalerkinRom, ReducedPressureRom,
                              fit_reduced_operators, fit_rhie_chow_fields,
                              make_fit_samples,
@@ -164,17 +170,132 @@ def snapshot_rows(n_fom, snap_dt, dt_rom, n_steps):
                      for m in range(1, n_fom)], dtype=np.intp)
 
 
+def check_stationarity(label, history, t_window, tol):
+    """--re-sweep flow guard: reject a run whose POD window is not
+    stationary.
+
+    Splits the force-coefficient history rows ``(t, Cd, Cl)`` from
+    ``t_window`` on into 6 blocks (rom.limit_cycle.block_stationarity)
+    and compares each block's Cl amplitude, Cd mean and period with the
+    last block's; the per-block table is always printed when the check
+    is on.  A relative deviation beyond ``tol`` ends the program
+    (SystemExit) before anything is fitted; ``tol == 0`` disables the
+    check.
+    """
+    if tol == 0:
+        print(f"{label}: stationarity check disabled (--stationarity-tol 0)")
+        return
+    hist = np.asarray(history, dtype=np.float64).reshape(-1, 3)
+    hist_t = hist[:, 0]
+    hist_cd = hist[:, 1]
+    hist_cl = hist[:, 2]
+    sample_dt = float(np.median(np.diff(hist_t)))
+    keep = hist_t >= t_window - 0.5 * sample_dt
+    win_t = hist_t[keep]
+    win_cl = hist_cl[keep]
+    win_cd = hist_cd[keep]
+    try:
+        blocks = block_stationarity(win_t, win_cl, win_cd)
+    except ValueError as exc:
+        print(f"{label}: stationarity check failed: {exc}")
+        raise SystemExit(
+            f"{label}: the window from t = {t_window:.2f} is too short "
+            "to hold a periodic signal (the six stationarity blocks "
+            "need several shedding periods each); lengthen --end-time "
+            "or raise --window-frac, or disable the check with "
+            "--stationarity-tol 0") from exc
+    print(f"{label}: stationarity check, {blocks.amplitude.size} blocks "
+          f"from t = {blocks.t_start[0]:.2f} on (deviations in % vs the "
+          f"last block, tol {100 * tol:.2f}%):")
+    print(f"{'block':>5} {'t_start':>8} {'t_end':>8} {'Cl amp':>9} "
+          f"{'amp%':>8} {'Cd mean':>9} {'Cd%':>8} {'period':>8} "
+          f"{'period%':>8}")
+    for b in range(blocks.amplitude.size):
+        print(f"{b + 1:>5d} {blocks.t_start[b]:8.2f} "
+              f"{blocks.t_end[b]:8.2f} {blocks.amplitude[b]:9.4f} "
+              f"{100 * blocks.dev_amplitude[b]:+8.2f} "
+              f"{blocks.cd_mean[b]:9.4f} "
+              f"{100 * blocks.dev_cd_mean[b]:+8.2f} "
+              f"{blocks.period[b]:8.4f} "
+              f"{100 * blocks.dev_period[b]:+8.2f}")
+    quantity, devs = max(
+        (("Cl amp", blocks.dev_amplitude),
+         ("Cd mean", blocks.dev_cd_mean),
+         ("period", blocks.dev_period)),
+        key=lambda item: float(np.max(np.abs(item[1]))))
+    k = int(np.argmax(np.abs(devs)))
+    max_dev = float(abs(devs[k]))
+    if max_dev > tol:
+        print(f"{label}: NOT STATIONARY: max deviation "
+              f"{100 * max_dev:.2f}% "
+              f"({quantity}, block {k + 1}, "
+              f"t in [{blocks.t_start[k]:.2f}, {blocks.t_end[k]:.2f}])")
+        raise SystemExit(
+            f"{label}: POD window is not stationary (max deviation "
+            f"{100 * max_dev:.2f}% > tol {100 * tol:.2f}%); lengthen "
+            "--end-time or lower --window-frac so the window lies on "
+            "the settled limit cycle, drop or replace this member, or "
+            "raise --stationarity-tol knowingly")
+    print(f"{label}: stationary: max deviation {100 * max_dev:.2f}% "
+          f"(<= tol {100 * tol:.2f}%)")
+    return None
+
+
+def cycle_columns(times, column, t0):
+    """(amplitude, period, envelope) of one coefficient record.
+
+    Amplitude and period are the oscillation metrics over the second
+    half of the record (``t >= t0 + 0.5 * (t1 - t0)``); the envelope is
+    the amplitude of the last quarter (``t >= t0 + 0.75 * (t1 - t0)``)
+    divided by the amplitude of the third quarter (from the half time
+    up to, not including, the three-quarter time).  All three are
+    ``math.nan`` when a stretch does not oscillate.
+    """
+    times = np.asarray(times, dtype=np.float64)
+    column = np.asarray(column, dtype=np.float64)
+    t1 = float(times[-1])
+    half = t0 + 0.5 * (t1 - t0)
+    three_quarter = t0 + 0.75 * (t1 - t0)
+    third = (times >= half) & (times < three_quarter)
+    try:
+        amp, period = oscillation_metrics(times[times >= half],
+                                          column[times >= half])
+        last_quarter = oscillation_metrics(
+            times[times >= three_quarter],
+            column[times >= three_quarter])[0]
+        third_quarter = oscillation_metrics(times[third], column[third])[0]
+    except ValueError:
+        return math.nan, math.nan, math.nan
+    return float(amp), float(period), float(last_quarter / third_quarter)
+
+
+def metric_text(value, width, spec):
+    """Right-aligned column text of one comparison-table metric; a
+    non-finite value (nan or inf) prints as plain ``nan`` without a
+    sign, in the same column width."""
+    if math.isfinite(value):
+        return format(value, spec).rjust(width)
+    return "nan".rjust(width)
+
+
 def run_re_parametrized(args, res):
     """--re-sweep flow (Re-parametrized ROM, the Phase 6.4 registered
     item): one windowed FOM collection per sweep Re feeds ONE joint fit
     with the kinematic viscosity nu = 1/Re as the known parameter (the
     ``parameter_mu`` hook maps it to the dynamic viscosity mu = rho*nu;
     the parameter joins the joint quadratic design, so the fitted
-    operators interpolate across the sweep).  The
+    operators interpolate across the sweep).  Every sweep member and
+    the target run first pass the check_stationarity guard (six-block
+    Cl amplitude / Cd mean / period comparison against the last block;
+    a deviation beyond --stationarity-tol ends the program before any
+    fit).  The
     online ROM advances at the held-out --re-target through
     ``parameter_fn`` (a constant viscosity), seeded from the target
     run's first window snapshot, and is compared against that run's
-    snapshots and force-coefficient metrics - diagnostics only, no
+    snapshots and force-coefficient metrics (the variant table gains
+    the amp% / period% / envelope columns of cycle_columns on the a_1
+    records; nan when a stretch does not oscillate) - diagnostics
+    only, no
     physical assertions (same evidence protocol as the fixed-Re
     variants).  Outputs: the coefficient / error and Strouhal-spectrum
     curves as CSV, and with --frames the reconstruction frames."""
@@ -185,7 +306,7 @@ def run_re_parametrized(args, res):
     mesh = bc_u = bc_v = bc_p = None
     parts_u, parts_v, nu_parts = [], [], []
     for re in res:
-        run_mesh, collector, _, run_bc = run(
+        run_mesh, collector, run_history, run_bc = run(
             re, args.grid, args.dt, args.end_time, args.snap_every,
             sample=10)
         if mesh is None:
@@ -195,6 +316,8 @@ def run_re_parametrized(args, res):
               f"window t in [{collector.times[first]:.2f}, "
               f"{collector.times[-1]:.2f}] "
               f"({len(collector) - first} windowed)")
+        check_stationarity(f"Re = {re:g}", run_history,
+                           collector.times[first], args.stationarity_tol)
         parts_u.append(collector.u[first:])
         parts_v.append(collector.v[first:])
         nu_parts.append(np.full(len(collector) - first, rho / re))
@@ -247,10 +370,14 @@ def run_re_parametrized(args, res):
         args.snap_every, sample=10)
     t_first = window_start(len(target), args.window_frac)
     t0 = target.times[t_first]
+    check_stationarity(f"target Re = {args.re_target:g}", target_history,
+                       t0, args.stationarity_tol)
     nu_target = rho / args.re_target
+    target_u = target.u
+    target_v = target.v
     initial = fvm.VectorField(mesh, "rom_initial")
-    initial.u.to_numpy()[:] = target.u[t_first]
-    initial.v.to_numpy()[:] = target.v[t_first]
+    initial.u.to_numpy()[:] = target_u[t_first]
+    initial.v.to_numpy()[:] = target_v[t_first]
     # The tag names the variant's curve CSV columns and --frames prefix.
     roms = [("re-param M1", "m1",
              ReducedPressureRom(fit, field_fit, mesh, rho, bc_u, bc_v,
@@ -290,8 +417,6 @@ def run_re_parametrized(args, res):
     snap_dt = args.dt * args.snap_every
     tail0 = int(0.8 * rec_times.size)
     t_fom = target.times[t_first:]
-    target_u = target.u
-    target_v = target.v
 
     def nearest_snapshot(row):
         """Target snapshot nearest to ROM record row ``row``."""
@@ -319,13 +444,32 @@ def run_re_parametrized(args, res):
               f"Cl_amp={cl_amp:.4f}, {peaks} Cl peaks)")
     except RuntimeError as exc:
         print(f"target FOM St: not established ({exc})")
+    # Variant table: the FOM projection of the target snapshots is the
+    # reference row (amp% / period% are relative to it); the ROM rows
+    # add the amplitude ratio, the signed period deviation and the
+    # late/early amplitude envelope of cycle_columns on the a_1 records
+    # (nan when a stretch does not oscillate).
+    fom_a_u = pod_u.project(target_u[t_first:])
+    fom_a_v = pod_v.project(target_v[t_first:])
+    fom_amp, fom_period, fom_env = cycle_columns(t_fom, fom_a_u[:, 0], t0)
     print(f"{'variant':>12} {'St(a1 FFT)':>12} {'std(a1)':>12} "
-          f"{'err|FOM(tail)':>14}")
+          f"{'err|FOM(tail)':>14} {'amp%':>8} {'period%':>9} "
+          f"{'envelope':>9}")
+    print(f"{'FOM proj.':>12} "
+          f"{coefficient_strouhal(t_fom, fom_a_u[:, 0]):12.4f} "
+          f"{np.std(fom_a_u[:, 0]):12.3e} "
+          f"{'-':>14} {100.0:8.1f} {0.0:+9.2f} "
+          f"{metric_text(fom_env, 9, '.3f')}")
     for name, tag, _, a_u_hist, a_v_hist in hists:
+        amp_rom, period_rom, env_rom = cycle_columns(
+            rec_times, a_u_hist[:, 0], t0)
         print(f"{name:>12} "
               f"{coefficient_strouhal(rec_times, a_u_hist[:, 0]):12.4f} "
               f"{np.std(a_u_hist[:, 0]):12.3e} "
-              f"{float(np.mean(series[tag][tail0:])):14.4f}"
+              f"{float(np.mean(series[tag][tail0:])):14.4f} "
+              f"{metric_text(100 * amp_rom / fom_amp, 8, '.1f')} "
+              f"{metric_text(100 * (period_rom / fom_period - 1), 9, '+.2f')} "
+              f"{metric_text(env_rom, 9, '.3f')}"
               f"   (mean over the last 20%, vs nearest FOM snapshot)")
     if len(hists) == 2:
         rel_u = (np.linalg.norm(hists[1][3] - hists[0][3])
@@ -339,8 +483,6 @@ def run_re_parametrized(args, res):
     # row m <-> target snapshot t_first + m.  m = 0 is the seed state
     # (the projected seed snapshot, the same for every variant); the
     # other rows take the recorded ROM row nearest to the snapshot time.
-    fom_a_u = pod_u.project(target_u[t_first:])
-    fom_a_v = pod_v.project(target_v[t_first:])
     n_fom = t_fom.size
     rows = snapshot_rows(n_fom, snap_dt, dt_rom, n_steps)
     columns = {"t": t_fom}
@@ -416,7 +558,21 @@ def main():
                              f"{RE}); rejected with --re-sweep")
     parser.add_argument("--snap-every", type=int, default=5)
     parser.add_argument("--window-frac", type=float, default=0.6)
-    parser.add_argument("--rank", type=int, default=16)
+    parser.add_argument("--rank", type=int, default=None,
+                        help="velocity POD rank r (default 16; the "
+                             "--re-sweep flow defaults to 32 - on the "
+                             "stationary two-member basis the "
+                             "target-Re amplitude is 94.4%% / 97.2%% / "
+                             "97.9%% and err|FOM 0.1208 / 0.0681 / "
+                             "0.0438 at r = 16 / 24 / 32, measured "
+                             "2026-12-03)")
+    parser.add_argument("--stationarity-tol", type=float, default=0.02,
+                        help="--re-sweep flow: reject a run whose POD "
+                             "window is not stationary, i.e. one of the "
+                             "six per-block Cl amplitude / Cd mean / "
+                             "period values deviates from the last "
+                             "block's by more than this relative "
+                             "tolerance; 0 disables the check")
     parser.add_argument("--dt-rom", type=float, default=None,
                         help="ROM RK4 step (default: the FOM dt)")
     parser.add_argument("--projection", action="store_true",
@@ -483,6 +639,14 @@ def main():
         # 16 saturates a single-attractor pressure manifold; the sweep
         # family (three attractors) needs 32 (see --pressure-rank).
         args.pressure_rank = 32 if args.re_sweep else 16
+    if args.rank is None:
+        # 16 saturates a single-attractor basis; the sweep family needs 32
+        # (see --rank).
+        args.rank = 32 if args.re_sweep else 16
+    if args.rank < 1:
+        parser.error("--rank must be >= 1")
+    if not 0.0 <= args.stationarity_tol < 1.0:
+        parser.error("--stationarity-tol must be in [0, 1)")
     if not 0.0 < args.window_frac <= 1.0:
         parser.error("--window-frac must be in (0, 1]")
     if args.reduced_pressure and not args.pressure_basis \
@@ -535,6 +699,9 @@ def main():
               f"ms/step ({fom_steps} steps, mesh/BC setup included)")
     print(f"collected {len(collector)} snapshots of "
           f"{mesh.cell_count()} cells (snap-every {args.snap_every})")
+    # stacked once: collection has finished, stacked arrays are read-only
+    snap_u = collector.u
+    snap_v = collector.v
 
     first = window_start(len(collector), args.window_frac)
     times = collector.times
@@ -542,8 +709,8 @@ def main():
     print(f"periodic window: t in [{times[first]:.2f}, "
           f"{times[-1]:.2f}] ({window_len} snapshots)")
 
-    pod_u_full = pod_decompose(collector.u[first:])
-    pod_v_full = pod_decompose(collector.v[first:])
+    pod_u_full = pod_decompose(snap_u[first:])
+    pod_v_full = pod_decompose(snap_v[first:])
     pod_u = pod_u_full.truncated(rank)
     pod_v = pod_v_full.truncated(rank)
     print(f"windowed POD rank r = {pod_u.modes.shape[0]} of "
@@ -555,8 +722,8 @@ def main():
     rom = GalerkinRom(mesh, 1.0 / args.re, 1.0, pod_u, pod_v,
                       bc_u, bc_v, fvm.ConvectionScheme.Central)
     initial = fvm.VectorField(mesh, "rom_initial")
-    initial.u.to_numpy()[:] = collector.u[first]
-    initial.v.to_numpy()[:] = collector.v[first]
+    initial.u.to_numpy()[:] = snap_u[first]
+    initial.v.to_numpy()[:] = snap_v[first]
     rom.set_state_from_fields(initial)
 
     # Optional projective twin (Phase 6.4, revised D1): same windowed
@@ -589,13 +756,14 @@ def main():
     if args.precomputed:
         rng = np.random.default_rng(0)
         au_samples, av_samples = make_fit_samples(
-            pod_u.project(collector.u[first:]),
-            pod_v.project(collector.v[first:]), rng=rng)
+            pod_u.project(snap_u[first:]),
+            pod_v.project(snap_v[first:]), rng=rng)
+        snap_p = collector.p
         fit = fit_reduced_operators(
             mesh, 1.0 / args.re, 1.0, pod_u, pod_v, bc_u, bc_v,
             fvm.ConvectionScheme.Central, au_samples, av_samples,
-            velocity_snapshots=(collector.u[first:], collector.v[first:]),
-            pressure_snapshots=collector.p[first:],
+            velocity_snapshots=(snap_u[first:], snap_v[first:]),
+            pressure_snapshots=snap_p[first:],
             pressure_rank=args.pressure_rank, rng=rng)
         rom_precomputed = PrecomputedGalerkinRom(fit)
         rom_precomputed.set_state_from_fields(initial)
@@ -614,14 +782,14 @@ def main():
     if args.pressure_basis:
         rng = np.random.default_rng(1)
         au_samples, av_samples = make_fit_samples(
-            pod_u.project(collector.u[first:]),
-            pod_v.project(collector.v[first:]), rng=rng)
+            pod_u.project(snap_u[first:]),
+            pod_v.project(snap_v[first:]), rng=rng)
         p_cfg = make_piso_config(args.dt).pressure_solver_config
         p_proj = projected_pressure_snapshots(
             mesh, 1.0 / args.re, 1.0, pod_u, pod_v, bc_u, bc_v, bc_p,
             fvm.ConvectionScheme.Central,
-            pod_u.project(collector.u[first:]),
-            pod_v.project(collector.v[first:]), dt_rom,
+            pod_u.project(snap_u[first:]),
+            pod_v.project(snap_v[first:]), dt_rom,
             solver_config=p_cfg)
         pod_pp = pod_decompose(p_proj)
         rank_pb = min(args.pressure_rank, pod_pp.modes.shape[0])
@@ -736,7 +904,7 @@ def main():
                 errs.append(relative_velocity_error(
                     pod_u.mean + a_uh[row] @ pod_u.modes,
                     pod_v.mean + a_vh[row] @ pod_v.modes,
-                    collector.u[idx], collector.v[idx]))
+                    snap_u[idx], snap_v[idx]))
             return float(np.mean(errs))
 
         print("ROM variant comparison (no physical assertions):")
@@ -794,8 +962,8 @@ def main():
                               vectors={"velocity": frame_velocity})
             idx = min(first + round((rec_times[row] - t0) / snap_dt),
                       len(collector) - 1)
-            fom_velocity.u.to_numpy()[:] = collector.u[idx]
-            fom_velocity.v.to_numpy()[:] = collector.v[idx]
+            fom_velocity.u.to_numpy()[:] = snap_u[idx]
+            fom_velocity.v.to_numpy()[:] = snap_v[idx]
             write_results(mesh, fom_velocity, None, CASE_DIR,
                           f"fom_snap_{row:04d}.vtu", scalars={},
                           vectors={"velocity": fom_velocity})
