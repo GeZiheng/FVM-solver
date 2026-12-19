@@ -123,7 +123,7 @@ $$\alpha_{\min}=\frac{\mathbf S_f\cdot\mathbf d_f}{\mathbf d_f\cdot\mathbf d_f},
 |------|--------|--------|----------|
 | `interpolateCellVelocityFlux(mesh, velocity, rho, corrections)` | $\mathbf{u}_f$ 取线性插值；`skew_interpolation` 开启时内部分量加 LSQ skew 修正 | owner 单元中心速度 | "给定速度场"的独立输运问题（无速度 BC 可用） |
 | `computeMassFlux(mesh, velocity, rho, bcU, bcV, flux, corrections)` | 同上 | patch Dirichlet 的 $u_b/v_b$，未给定时取单元速度（零梯度），再投影到 $\mathbf S_b$ | 有速度边界条件时的底层填充函数（对应 OpenFOAM 的 `createPhi.H`）；**原地填充**（`FaceFluxField` 不可赋值） |
-| `initializeMassFlux(mesh, velocity, rho, bcU, bcV, bcP, flux)` | — | — | `solveSimple`/`solvePiso` 的共享入口：先 `computeMassFlux`，纯 Neumann 压力时再 `checkFluxCompatibility`——把"建通量 + 封闭域相容性检查"合成一步 |
+| `initializeMassFlux(mesh, velocity, rho, bcU, bcV, bcP, flux, corrections = {})` | — | — | `solveSimple`/`solvePiso` 的共享入口：先 `computeMassFlux`，纯 Neumann 压力时再 `checkFluxCompatibility`——把"建通量 + 封闭域相容性检查"合成一步 |
 | `hasDirichletPressure(bcP)` | — | — | 判定压力方程是否已正定（任一 patch 为 Dirichlet 压力即无需参考单元）；被 `initializeMassFlux` 与 `correctPressure` 共用 |
 | `checkFluxCompatibility(flux, relTol)` | — | 检查边界净流出量是否为零（相对容差 `relTol * Σ\|F_b\|`，默认 1e-10），不满足则抛 `std::runtime_error` | 纯 Neumann 压力（封闭域）问题的相容性检查（对应 OpenFOAM 的 `adjustPhi`）；`initializeMassFlux` 按需调用，也可由调用方直接用于自检 |
 

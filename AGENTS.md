@@ -2,11 +2,11 @@
 
 ## 项目状态
 
-这是台账，不是变更日志：每项一行，证据放在 `docs/` 与各计划的变更记录里。一个方案交付时加一行；结果、经验与裁决写进文档。
+这是台账，不是变更日志：每项一行，证据放在 `docs/` 与各计划的变更记录里。一个方案交付时在文末**「进度台账」**加一行；结果、经验与裁决写进文档。
 
-- **已交付**（截至 2026-12-05）：Phase 1–4.2 与 4.3a–c；application 阶段 A–B（方腔 vs Ghia、平面 Poiseuille、Stokes 振荡平板、后向台阶、圆柱）；Phase 5——5.1 `BoundaryField` 中的逐面 Dirichlet，5.2 AMGCL 后端（`FVM_BUILD_AMGCL=ON`），5.3 验证算例（方腔 Re=3200、O-4 多块网格上的圆柱 Re=20/40、后向台阶 Re=389、斜切通道、Taylor–Green 瞬态、Re=100 卡门涡街），均与 OpenFOAM-14 做过对照——证据见 `docs/numerical.md`、`docs/python.md`。Phase 6：见**「下一阶段（Phase 6）」**。
+- **已交付**：Phase 1–4.2 与 4.3a–c；application 阶段 A–B；Phase 5（5.1–5.3，含与 OpenFOAM-14 对照过的验证算例）；Phase 6 各批次（逐批交付日期与证据见文末**「进度台账」**）；Phase 7 尚无交付。明细见 `README.md` §路线图，证据见 `docs/numerical.md`、`docs/python.md`、`docs/rom.md`。
 - **Phase 6 之外的未决事项**：Re=20 圆柱核心加密的稳定性边界；Taylor–Green 时间阶在固定 dt 下不单调（机制未定）——`docs/numerical.md`。
-- **测试**（手工维护的基线；README 指向此处）：unit 层最近一次记录为全绿的是 2026-12-14（`build_and_test(Release, python=true, run=unit)` 2/2 Passed）——`pyfvm_tests` 89 个（= test_pyfvm 49 + test_rom 40）；118 个 C++ 用例（115 + 3 个 AMGCL，后者只存在于 `FVM_BUILD_AMGCL=ON` 的构建中）与 application 层 13 个条目（其中 5 个属于 `application_default`）的全层记录仍是 2026-12-05（2026-12-14 批次零 C++ / 绑定改动）。ROM 示例驱动脚本没有注册到 application 层。
+- **测试**（手工维护的基线；README 指向此处）：unit 层最近一次记录为全绿的是 2026-12-19（`build_and_test(Release, python=true, run=unit)` 2/2 Passed）——`pyfvm_tests` 101 个（= test_pyfvm 49 + test_rom 52）；118 个 C++ 用例（115 + 3 个 AMGCL，后者只存在于 `FVM_BUILD_AMGCL=ON` 的构建中）与 application 层 13 个条目（其中 5 个属于 `application_default`）的全层记录仍是 2026-12-05（2026-12-19 批次零 C++ / 绑定改动）。ROM 示例驱动脚本没有注册到 application 层。
 - **能力与目录布局**：见 `README.md`。没有 C++ 演示可执行文件。
 - **求解器结构**：可复用的 `predictMomentum` / `correctPressure` 原语（`Momentum`/`Pressure`）；`Simple`/`Piso` 是薄驱动层——扩展原语，不要扩展循环。
 - **PISO**：可用（`tests/test_piso.cpp`）；不变量与对照证据：**「关键设计决策」** + `docs/numerical.md`（经 `openfoam` MCP server）。
@@ -21,7 +21,9 @@ Codex、OpenCode（`opencode.json` `skills.paths`）、ZCode 与 Antigravity 均
 
 ## 子 agent 策略
 
-本节是委派的唯一出处（路由表、代码编辑默认与父直接例外、文档门槛、只读触发条件、持久会话模式、父 agent 保留职责、模型钉定规则）。同样这五份简报运行在 Codex（`.codex/agents/*.toml`）、ZCode（`.zcode/agents/*.md`）、Claude Code（`.claude/agents/*.md`）与 Antigravity（`.agents/plugins/fvm-harness/agents/*.md`）上——模型钉定与工具限制各自在定义文件里，绝不在这里复述。**委派是默认做法**（用户决定，2026-11-29）：阶段 2 代码编辑交给 `fvm-implementer`，阶段 3 审查交给 `fvm-reviewer`，父 agent 自己改代码要在方案里记一行理由；文档更新要过文档门槛，只读 agent 须满足触发条件。`refactor-code` 只把工作流阶段映射到 agent，绝不复述策略。
+本节是委派的唯一出处（路由表、代码编辑默认与父直接例外、文档门槛、只读触发条件、持久会话模式、父 agent 保留职责、模型钉定规则）。同样这五份简报运行在 Codex（`.codex/agents/*.toml`）、ZCode（`.zcode/agents/*.md`）、Claude Code（`.claude/agents/*.md`）与 Antigravity（`.agents/plugins/fvm-harness/agents/*.md`）上——模型钉定与工具限制各自在定义文件里，绝不在这里复述。
+
+**委派是默认做法**（用户决定，2026-11-29）：阶段 2 代码编辑交给 `fvm-implementer`，阶段 3 审查交给 `fvm-reviewer`，父 agent 自己改代码要在方案里记一行理由；文档更新要过文档门槛，只读 agent 须满足触发条件。`refactor-code` 只把工作流阶段映射到 agent，绝不复述策略。
 
 **模型钉定——只验证，不臆测。** ZCode（`providerId/modelId$level`）与 Claude Code（完整模型 id + `effort: high`）的 `model:` 必须写完全限定 id，绝不用裸别名或 `inherit`（无法解析的值会静默回退到会话模型）；Codex 的 toml 不设 effort；Antigravity 定义文件不写第三方模型字段，调用 `invoke_subagent` 时通过 `Model="flash"` 指定轻量模型。账号、钉定或档位变更后，须在全新会话做一次无工具探针并在对应日志/数据库核实实际生效模型（ZCode 的 `db.sqlite`/`-wal` 查法见 `README.md` §Agent 开发环境（harness）；记录见 `.agents/notes/zcode-model-pin.md`）。
 
@@ -79,7 +81,15 @@ Codex、OpenCode（`opencode.json` `skills.paths`）、ZCode 与 Antigravity 均
 
 面向使用者的前置条件和标准的手工 CMake/CTest 命令在 README.md 的「构建与测试」节；只有在 MCP 工具不可用时才用它们。
 
-**agent 注意：**使用 `build-and-test` MCP 工具，不要在 shell 里直接调用 `cmake`/`ctest`/`ninja`——它在 agent 沙箱**之外**运行（vcpkg 要写 `$VCPKG_ROOT`）。选项：`config` Release/Debug，`target` all/fvm_tests/pyfvm，`run` none/unit/application/all（`unit` = ctest `-LE application`，快；`application` = ctest `-L application`，需要 `python=true`；旧值 `tests` 是 `all` 的别名），`python` true/false，`quiet` true/false，`wait` true/false，`cmake_args`（可选字符串，仅 `-D<NAME>=<VALUE>` token，追加到 configure；ON 模式验证用，例如 `-DFVM_BUILD_AMGCL=ON`）（默认值：Release、all、unit、false、true、自动推断——`none`/`unit` 同步执行，`application`/`all` 后台执行）。`python=true` 会把绑定构建到单独的 `build/<config>-agent-py` 目录；那里的 ctest 也会运行 `pyfvm_tests`。在改代码的工作流里使用默认值，除非该步骤另有说明（refactor 阶段 2 的分组验证是例外；那种粒度由 `refactor-code` 技能负责）；用户直接要求构建/测试时，先确认选项。Python 算例脚本不需要逃出沙箱。
+**agent 注意：**使用 `build-and-test` MCP 工具，不要在 shell 里直接调用 `cmake`/`ctest`/`ninja`——它在 agent 沙箱**之外**运行（vcpkg 要写 `$VCPKG_ROOT`）。
+
+选项：`config` Release/Debug，`target` all/fvm_tests/pyfvm，`run` none/unit/application/all（`unit` = ctest `-LE application`，快；`application` = ctest `-L application`，需要 `python=true`；旧值 `tests` 是 `all` 的别名），`python` true/false，`quiet` true/false，`wait` true/false，`cmake_args`（可选字符串，仅 `-D<NAME>=<VALUE>` token，追加到 configure；ON 模式验证用，例如 `-DFVM_BUILD_AMGCL=ON`）（默认值：Release、all、unit、false、true、自动推断——`none`/`unit` 同步执行，`application`/`all` 后台执行）。
+
+`python=true` 会把绑定构建到单独的 `build/<config>-agent-py` 目录；那里的 ctest 也会运行 `pyfvm_tests`。
+
+在改代码的工作流里使用默认值，除非该步骤另有说明（refactor 阶段 2 的分组验证是例外；那种粒度由 `refactor-code` 技能负责）；用户直接要求构建/测试时，先确认选项。Python 算例脚本不需要逃出沙箱。
+
+**ZCode 的 ~30 s 调用超时不是失败**：同步运行照常跑完，结果读 `build/<config>-agent[-py]/build_and_test.log`（ctest 汇总行出现即完成；`test_status` 只覆盖后台运行）；机制与实测见 `README.md`「Agent 开发环境（harness）」。
 
 ## MCP 服务器
 
@@ -125,9 +135,11 @@ OpenFOAM-14 参考校验的唯一入口（结构化 JSON；参数见各工具的
 - **逐面边界值经 `valueAt(face)` 解析**：`setValues(patch, type, values)` 按 `mesh.patchFaces(patch)` 顺序写入全局面索引存储（O(1) 查找），未设置则回退 patch 常量；Dirichlet 为面值 `phi_b`，Neumann 为 `d(phi)/dn`，BC 类型仍为 patch 级，所有边界使用方统一经 `valueAt` 读取（`docs/numerical.md` §BoundaryCondition）。
 - **非正交/偏斜修正默认开启，笛卡尔网格上恒为零**：扩散交叉项 `X = gamma*(k·G)` 只进 RHS；压力用 `crossP = rho*(dUf*R.x*S.x + dVf*R.y*S.y)`，每个 corrector 做 `nNonOrthogonalCorrectors+1` 次求解，仅末次写通量；偏斜修正仅用于 Central 对流与内部质量通量插值，梯度取 LSQ。`nonOrthSplit` 选内部 `(alpha,k)` 组合（默认 `MinimumCorrection`，可选 `OverRelaxed`）；`nonOrthogonalDiffusion` 仅控显式交叉项 `X` 与 `crossP`。边界与 Dirichlet-p 系数 `C_b` 恒取 over-relaxed（与扩散 `beta_f` 一致）；旋转正交网格只要 `dUf != dVf` 仍保留各向异性 `crossP`，绝不因 `maxNonOrthogonality ≈ 0` 跳过；非正交网格单步对照须待 corrector 数收敛。驱动器在非正交角 `> 70°` 或偏斜度 `|s|/|d| > 1` 时由 `meshQualityWarning` 警告，并拒绝负 `nNonOrthogonalCorrectors`（`docs/numerical.md` §4.3c）。
 
-## 下一阶段（Phase 6）
+## 进度台账
 
-路线图（唯一出处）：见 README.md §路线图 → Phase 6。本节只跟踪执行进度——不要在这里复述路线图。
+路线图（唯一出处）：见 README.md §路线图。本节只跟踪执行进度——不要在这里复述路线图。
+
+### Phase 6
 
 方案与变更记录：`.agents/plans/phase6-*.md`；设计与证据：`docs/rom.md`。
 
@@ -146,10 +158,23 @@ OpenFOAM-14 参考校验的唯一入口（结构化 JSON；参数见各工具的
 | 可视化产物（`--frames`、CSV 导出） | 2026-11-26 | `docs/rom.md`、计划的变更记录 |
 | cavity 定态 Re 参数化 ROM | 2026-12-03 | `docs/rom.md` §cavity 定态 Re 参数化 ROM |
 | Re 参数化涡街 ROM 补救（定常性护栏 + 定常成员 + sweep 默认秩 32） | 2026-12-14 | `docs/rom.md` §Re 参数化 ROM → 补救 |
+| Re 参数化涡街 ROM 补救二批（FOM 快照缓存 + `r_p` 敏感性 + 更密锚点 / Re=80 纳入） | 2026-12-19 | `docs/rom.md` §Re 参数化 ROM → 补救二批 |
 
 已登记、未立项：
 
-- Re 参数化涡街 ROM 补救已交付（定常性护栏 + 定常两成员 `{100,120}` + sweep 默认秩 32，`docs/rom.md`）；未决项为 M2 尾段误差、Re 覆盖扩宽（更密锚点）、M2 `r_p` 敏感性与 FOM 快照缓存。各如实未达门槛（6.5c M2、cavity 门 4、补救门 3）均记录在文档内，不重定义。
+- Re 参数化涡街 ROM 补救二批已交付（FOM 快照缓存 + `r_p` 敏感性 + 更密锚点 / Re=80 纳入，`docs/rom.md` §Re 参数化 ROM → 补救二批）；如实未达的是更密锚点在三个 held-out target（85 / 95 / 105）上的轨迹门（幅值 / 周期 / 包络门已过，Re=80 可作成员）。仍未立项的候选：速度基秩 `r` 的敏感性、五成员基在 95 / 105 上的表现、逐成员 end-time、「只推进 M2」的开关。各如实未达门槛（6.5c M2 两门、cavity 门 4）均记录在文档内，不重定义——补救一批门 3 的 M2 尾段在证据配置上已由 `r_p` ≥ 64 补救，cavity 门 4 的探针仍并入 Phase 7 首批。
 - 针对任意时变 BC 的通用边界项因子分解（6.5b 计划中的 D1 项只以单一已知参数的形式交付，`parameter_fn`）。
 - 单步低于 10 ms 的 ROM：需要攻克 M1 的共同地板（场重构 + 导出装配），超出了 M2 “只改 `Pressure.cpp`”的边界。
 - 条件触发候选：ROM 分析 MCP；meshgen MCP 自 Phase 5 起未变。
+
+### Phase 7
+
+方案与变更记录：`.agents/plans/phase7-*.md`。
+
+| 批次 | 交付日期 | 证据 |
+| --- | --- | --- |
+| （尚无交付） | — | — |
+
+已登记、未立项：
+
+- 首批：非侵入式 POD-NN（方腔定态 Re → a），并入 cavity 定态 Re 参数化 ROM 的 Re 加密族——同时是 POD-NN 的训练样本与该 ROM 门 4 的探针（2026-12-14 商定）；排在 Phase 6 补救二批之后，方案待定。

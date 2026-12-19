@@ -149,7 +149,7 @@ class SnapshotCollector:
         return arr
 
     def save(self, path, case: str = "", params: Optional[dict] = None,
-             cx=None, cy=None) -> None:
+             cx=None, cy=None, extra=None) -> None:
         """Validate the collected stack and write a contract v1 ``.npz``.
 
         Args:
@@ -159,11 +159,15 @@ class SnapshotCollector:
             params: case parameters, stored as a JSON string (``None``
                 is stored as an empty JSON object).
             cx, cy: optional (N,) cell-centre coordinates.
+            extra: optional ``{key: array-like}`` mapping merged into
+                the file as additional npz keys (the additive-only way
+                to extend the contract).
 
         Raises:
             ValueError: if fewer than 2 snapshots were collected, the
-                times are not strictly increasing, or the three fields
-                (or cx/cy) have inconsistent shapes.
+                times are not strictly increasing, the three fields
+                (or cx/cy) have inconsistent shapes, or an ``extra``
+                key collides with an existing contract key.
         """
         if len(self) < 2:
             raise ValueError(
@@ -190,6 +194,13 @@ class SnapshotCollector:
             arrays["cx"] = self._cell_coords("cx", cx, u.shape[1])
         if cy is not None:
             arrays["cy"] = self._cell_coords("cy", cy, u.shape[1])
+        if extra is not None:
+            for key, value in extra.items():
+                if key in arrays:
+                    raise ValueError(
+                        f"extra key {key!r} collides with an existing "
+                        "snapshot key")
+                arrays[key] = value
         np.savez(path, **arrays)
 
 

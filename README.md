@@ -13,6 +13,7 @@
 - transient scalar transport：隐式 theta-scheme。
 - flux-first 数据模型：持久化 `FaceFluxField`（`phi`）是 assembler 的唯一对流输入。
 - Python 算例脚本：通过可选 `pyfvm` bindings 编写；没有 C++ demo executable。
+- ROM（Phase 6，`python/rom/`）：快照契约 v1、POD/exact DMD、Galerkin ROM（预测性压力投影 / M1 压力入基 / M2 约化压力解）、Re 参数化 ROM（涡街瞬态与方腔定态）、定常性护栏与 FOM 快照缓存；核心仅 numpy，不 import `pyfvm`。
 
 ## 项目结构
 
@@ -26,7 +27,7 @@ src/
     Field.h/FluxField.h  — mesh-generic ScalarField/VectorField (cell-centered) and
                            FaceFluxField (single per-face phi array, header-only)
   math/                — SparseMatrix (triplet assembly over Eigen), LinearSolver (abstract +
-                         Eigen CG / BiCGSTAB / SparseLU factories)
+                         Eigen CG / BiCGSTAB / BiCGSTAB-ILUT / SparseLU factories)
   io/                  — readSu2 (.su2 mesh input) + writeVti/writeVtu (.vti/.vtu output)
   numerical/include/    — mesh-generic APIs (operators and drivers take const Mesh&)
     BoundaryCondition.h  — BCType{Dirichlet,Neumann} + mesh-backed BoundaryField
@@ -53,17 +54,19 @@ tests/                   — doctest: mesh, unstructured, su2_reader (SU2 format
                            transient Poiseuille), vtk_writer
 python/                  — pyfvm bindings (optional, -DFVM_BUILD_PYTHON=ON): pyfvm.cpp (pybind11
                            layer, snake_case API), _path.py (sys.path bootstrap), examples/
-                           (case scripts and shared SU2 generators: convection_diffusion.py,
-                           cavity.py, impulsive_couette.py, mesh_su2.py,
-                           backward_facing_step.py, cylinder.py),
-                           tests/test_pyfvm.py (binding-contract tests = ctest entry pyfvm_tests),
-                           rom/ (offline ROM pipeline: snapshot npz contract v1, POD, exact DMD,
-                           limit-cycle stationarity diagnostics; numpy-only core, no pyfvm import),
-                           overlay-ports/python3 (empty vcpkg port: link against system Python)
+                           (18 case/driver scripts + shared helpers _common.py and mesh_su2.py;
+                           per-script guide in docs/python.md), tests/ (test_pyfvm.py =
+                           binding-contract tests, test_rom.py = ROM pipeline tests; both run as
+                           the ctest entry pyfvm_tests), rom/ (offline + online ROM pipeline:
+                           snapshot npz contract v1, POD, exact DMD, Galerkin ROM with the
+                           projection / precomputed / pressure-basis / reduced-pressure variants,
+                           limit-cycle stationarity diagnostics, FOM snapshot cache; numpy-only
+                           core, no pyfvm import), overlay-ports/python3 (empty vcpkg port: link
+                           against system Python)
 ports/                   — vcpkg overlay port for amgcl (header-only, locked 1.5.0 +
                            SHA512, depends only on eigen3; linked when FVM_BUILD_AMGCL=ON)
 docs/                    — module docs (Chinese): core.md, math.md, io.md, numerical.md,
-                           python.md, tests.md
+                           python.md, rom.md, tests.md
 ```
 
 ## 构建与测试
@@ -121,10 +124,10 @@ python python/examples/<name>.py
 
 ## 示例
 
-基础算例与解析基准算例运行后 vti/vtu 写到 `python/examples/output/<算例名>/`，与当前工作目录无关；瞬态算例（Couette、Stokes、Taylor–Green、涡街）在非测试模式另输出多帧序列 `<stem>_0000.<ext>…`（ParaView 按文件序列打开即得流场演化动画），默认约每 50 步一帧、长算例自动拉伸封顶 ~50 帧（`--frames-every K`，0 关闭）：
+基础算例与解析基准算例运行后 vti/vtu 写到 `python/examples/output/<算例名>/`，与当前工作目录无关；瞬态算例（Couette、Stokes、Taylor–Green、涡街）在非测试模式另输出多帧序列 `<stem>_0000.<ext>…`（ParaView 按文件序列打开即得流场演化动画），默认约每 50 步一帧、长算例自动拉伸封顶 ~50 帧；其中 Stokes、Taylor–Green、涡街三个脚本可用 `--frames-every K` 调整（0 关闭），Couette 固定输出 3 帧：
 
 - **convection_diffusion.py**：单位方域稳态对流-扩散。无散度回流速度场（流函数 ψ = sin(πx)·sin(πy) 派生），γ = 0.01（Pe ~ 100），西墙 T=1、东墙 T=0、南北绝热。演示 `solve_transport` 与 numpy 填场。
-- **cavity.py**：顶盖驱动方腔流 `--re {100,400,1000}`（默认 100；Re≤400 用 64×64，Re=1000 用 128×128，SIMPLE + Central）；对照 Ghia et al. (1982) 中心线基准并报告 L∞/L2，`--test` 执行精度断言。输出 `cavity_re<Re>.vti` 可在 ParaView 看主涡与角隅二次涡。
+- **cavity.py**：顶盖驱动方腔流 `--re {100,400,1000,3200}`（默认 100；Re≤400 用 64×64，Re=1000 用 128×128，Re=3200 为 256×256 大算例，SIMPLE + Central）；对照 Ghia et al. (1982) 中心线基准并报告 L∞/L2，`--test` 执行精度断言。输出 `cavity_re<Re>.vti` 可在 ParaView 看主涡与角隅二次涡。
 - **impulsive_couette.py**：瞬态 Couette 启动（PISO，ν=0.1，dt=0.005 × 100 步到 t=0.5），与精确 Fourier 级数解对比打印误差；逐步调用模式下输出 3 帧序列（t=0/0.25/0.5）展示边界层成长。
 - **poiseuille.py**：平面 Poiseuille 通道（L=10/H=1、Re=20、320×32，SIMPLE + Central；入口速度 Dirichlet、出口压力 Dirichlet 0），检验充分发展抛物线剖面与压降斜率。
 - **stokes_oscillating.py**：Stokes 第二问题振荡平板（顶板速度 `cos(ωt)`，PISO Euler），在周期稳态后对照半无限域解析剖面；附带逐步调用与长调用等价性检查。非测试模式输出帧序列（默认每 50 步）。
@@ -150,9 +153,9 @@ Phase 1–3 为路线图之前的基础：Phase 1 项目骨架（`Mesh`/`Field` 
 
 当前测试基线（计数、按构建模式门控的细节）见 [`AGENTS.md`](AGENTS.md) 的「项目状态」。
 
-### Phase 5（2026-11-01 商定，分批交付中）
+### Phase 5（2026-11-01 商定，已交付）
 
-按 5.1 → 5.2 → 5.3 顺序执行。各批次交付日期与执行状态见 [`AGENTS.md`](AGENTS.md) 的「下一阶段（Phase 6）」；✅ 条目只保留完成标记：
+按 5.1 → 5.2 → 5.3 顺序执行，已全部交付；✅ 条目只保留完成标记，设计要点与证据见各条目所引的 `docs/` 章节：
 
 - ✅ **5.1 `BoundaryField` 逐面 Dirichlet 值（Option B）** — 按面 Dirichlet 值进入装配与压力边界系数，解锁空间变化 BC（Taylor–Green 精确解、抛物线入口）。先行——5.3 多数算例依赖它。设计要点见 [`docs/numerical.md`](docs/numerical.md) §BoundaryCondition。
 - ✅ **5.2 AMGCL 线性求解后端** — `FVM_BUILD_AMGCL=ON` 默认关闭、既有 CI 不变。选型依据（vs Hypre）、overlay port 与工厂细节见 [`docs/math.md`](docs/math.md)。
@@ -170,7 +173,7 @@ Deferred/rejected：`examples/` per-case 可执行文件、JSON case 配置、�
 
 ### Phase 6（2026-11-12 商定）：ROM
 
-按 6.1 → 6.2 → 6.3 顺序执行（6.4 可选）。执行状态见 [`AGENTS.md`](AGENTS.md) 的「下一阶段（Phase 6）」：
+6.1 起按序交付，6.5b 为部分交付；执行状态（交付日期、证据位置）见 [`AGENTS.md`](AGENTS.md) 的「进度台账」→ Phase 6：
 
 - ✅ **6.1 ROM 快照导出 + POD/DMD 离线管线** — `python/rom/` 包（`SnapshotCollector`/版本化 npz 快照契约 v1、均值中心化 POD、exact DMD、可选绘图；核心仅 numpy，不 import pyfvm）+ `test_rom.py` 7 用例（自动进 `pyfvm_tests`，TG 冒烟端到端）+ 探索驱动脚本 `taylor_green_rom.py`/`vortex_shedding_rom.py`（不注册 application 层）；C++ 内核与 CMake 零改动。DMD St 只诊断不断言；契约与算法细节见 [`docs/rom.md`](docs/rom.md)，脚本用法见 [`docs/python.md`](docs/python.md)。
 - ✅ **6.2 pyfvm 绑定 A/b → 侵入式 Galerkin 离线投影** — `pyfvm.assemble_momentum`（稳态/瞬态装配以 COO 三元组返回，避免 scipy 硬依赖；C++ 内核零改动）；theta 分离恒等式 $A_{\mathrm{tr}} = \theta\,A_{\mathrm{sp}} + \mathrm{diag}(\rho V/\mathrm{dt})$ 由契约测试锁定，设计与证据见 [`docs/rom.md`](docs/rom.md)（2026-11-13 完成）。
@@ -183,14 +186,15 @@ Deferred/rejected：`examples/` per-case 可执行文件、JSON case 配置、�
 - ✅ **验证算例扩容（2026-11-20 完成）** — Stokes 振荡板（纯 Neumann 真实算例 + 时变 BC + 近满降阶）与后向台阶启动瞬态（定态吸引子 + 分离流 SU2 几何）补齐 ROM 验证的中间形态；顺势落地 6.5b 登记的 **D1 边界参数机制**（γ(t)=cos(ωt) 作为已知坐标并入二次拟合：离线 `parameter_samples`/`parameter_bc` 贯穿采样侧、在线 `parameter_fn` 逐 stage 求值，默认路径逐位不变——Re 参数化 ROM 的最小实例）；机制排序完整谱：Stokes 四变体同档（∇p≈0 仅剩离散泄漏）、BFS 零压失锁（err 1.91）而投影/M1/M2 全部恢复（err ~0.024、x_r 偏差 ≤0.44%）；执行期发现投影变体的 RK4 稳定边界（2.5–5× FOM dt）与 holdout 度量细化（消失分量伪影）；证据见 [`docs/rom.md`](docs/rom.md) §验证算例扩容，执行记录：[`.agents/plans/phase6-rom-validation-cases.md`](.agents/plans/phase6-rom-validation-cases.md)。
 - ✅ **Re 参数化 ROM（2026-11-24 完成，6.4 登记项收尾）** — ν = 1/Re 复用 γ 机制的单一已知坐标槽位（`parameter_mu`：value→μ、与 `parameter_bc` 恰好其一配对；rhs 对 (a, ν) 二次多重线性 → 联合二次设计机器精度复原，零 C++/绑定改动），驱动 `vortex_shedding_galerkin.py` 的 `--re-sweep`/`--re-target` 在多个 Re 上联合拟合（union POD 基）、held-out 插值 Re 在线推进；sweep {80,100,120} → target 110（coarse、T=250、r=16、r_p=32、M1+M2）：15000 步双变体稳定、rhs 级插值 2.2e-4、ROM St 0.1600 vs FOM 0.1640（−2.4%）；**轨迹门（err 尾段 ≤2× 固定 Re 基准 0.0087）如实未达 ~11×**（实测 0.1986；2026-12-03 诊断：ROM 幅值单调衰减到 FOM 的 75%，成因是联合 POD 基——Re=80 窗口前段的瞬态污染（主导）与插值 Re 的极限环分辨不足（残余），原"幅值正确""频率锁 Re≈100 锚"的结论已撤回，见 [`docs/rom.md`](docs/rom.md) §幅值衰减与成因）；rp16 发散教训：三吸引子压力流形使 r_p=16（能量 0.9901）于 t≈120 发散、sweep 流程默认 r_p=32（长视界验证不可省）。机制与证据见 [`docs/rom.md`](docs/rom.md) §Re 参数化 ROM；执行记录：[`.agents/plans/phase6-re-parametrized-rom.md`](.agents/plans/phase6-re-parametrized-rom.md)。**可视化产物（2026-11-26）**：sweep 流程支持 `--frames`（`reparam_` 前缀的成对 `.vtu`）并总是导出系数/误差与频谱 CSV，证据运行重跑复现——见 [`docs/rom.md`](docs/rom.md) §Re 参数化 ROM。
 - ✅ **cavity 定态 Re 参数化 ROM（稳态 ROM，2026-12-03 完成，门④如实未达）** — `python/examples/cavity_galerkin.py`：POD 基取自一族稳态 FOM 解（共用网格 + npz 缓存，SIMPLE 迭代上限 6000），ν 经 `parameter_mu` 进联合拟合，定态用阻尼牛顿作为降阶稳态右端的零点求出，预测式协议（初值取相邻 sweep Re 态的 log-Re 插值，target 的 FOM 不参与）；128² sweep {100,200,400,800,1600,3200} → target 1000：target 相对 L2 速度误差 **7.75e-3**（可表示性地板 3.76e-3、直接插值相邻 FOM 态 1.65e-2），六条验收门 1/2/3/5/6 通过、门④（≤2×地板）超出 3%；零 C++/绑定/`rom` 包改动，`.vti` + CSV 产物在 `output/cavity_galerkin/`。设计与证据见 [`docs/rom.md`](docs/rom.md) §cavity 定态 Re 参数化 ROM；执行记录：[`.agents/plans/phase6-rom-visualization-cavity-re.md`](.agents/plans/phase6-rom-visualization-cavity-re.md)。
-- ✅ **Re 参数化涡街 ROM 补救（2026-12-14 完成）** — 驱动 `--re-sweep` 流程新增**定常性护栏**（每个 sweep 成员与 target 运行采集后，力系数历史按 6 块对照末块的 Cl 幅值 / Cd 均值 / 周期，偏离超过 `--stationarity-tol`（默认 2%）即非零退出，不进入拟合——检测 + 拒绝，不自动裁剪；数值逻辑在纯 numpy 的 `python/rom/limit_cycle.py`，含 7 个单测）、sweep 流程 `--rank` 默认 32、对照表新增 `amp%` / `period%` / `envelope` 与 `FOM proj.` 行。证据配置改为定常两成员 sweep {100,120} → target 110（coarse、T=250、r=32、r_p=32、M1+M2）：原配置在 Re=80 即被拒（首块幅值 −24.80%）；幅值比 **98.6% / 97.9%**（旧基 75.6%）、包络 **1.000**、周期偏差 +0.09% / +0.36%；err|FOM 尾段 **M1 0.0083**（过原轨迹门③ 0.0174）、**M2 0.0438**（门③的 2.5 倍，来自约化压力解多出的周期偏差所累积的相位）。代价：Re 覆盖自 80–120 收窄到 100–120，r=32 的推进成本 155.4 / 112.9 ms/步；更密锚点、M2 的 r_p 敏感性、FOM 快照缓存仍为后续候选。复现旧证据须 `--rank 16 --stationarity-tol 0`。机制与证据见 [`docs/rom.md`](docs/rom.md) §Re 参数化 ROM → 补救；执行记录：[`.agents/plans/phase6-re-param-remedy.md`](.agents/plans/phase6-re-param-remedy.md)。
-- **条件触发候选**（Phase 6 后续工作，出现稳定跨会话需求时再立项）：**meshgen MCP**（`mesh_su2` 薄封装，条件同上文 Phase 5 登记项）；**ROM 分析 MCP**（`python/rom/` 的 POD/DMD/快照分析工具封装；含长运行的 `generate_snapshots` 类工具须按 `run_case` 的后台运行/审批语义设计；6.2 开工时一并评估）。
+- ✅ **Re 参数化涡街 ROM 补救（2026-12-14 完成）** — 驱动 `--re-sweep` 流程新增**定常性护栏**（每个 sweep 成员与 target 运行采集后，力系数历史按 6 块对照末块的 Cl 幅值 / Cd 均值 / 周期，偏离超过 `--stationarity-tol`（默认 2%）即非零退出，不进入拟合——检测 + 拒绝，不自动裁剪；数值逻辑在纯 numpy 的 `python/rom/limit_cycle.py`，含 7 个单测）、sweep 流程 `--rank` 默认 32、对照表新增 `amp%` / `period%` / `envelope` 与 `FOM proj.` 行。证据配置改为定常两成员 sweep {100,120} → target 110（coarse、T=250、r=32、r_p=32、M1+M2）：原配置在 Re=80 即被拒（首块幅值 −24.80%）；幅值比 **98.6% / 97.9%**（旧基 75.6%）、包络 **1.000**、周期偏差 +0.09% / +0.36%；err|FOM 尾段 **M1 0.0083**（过原轨迹门③ 0.0174）、**M2 0.0438**（门③的 2.5 倍，来自约化压力解多出的周期偏差所累积的相位）。代价：Re 覆盖自 80–120 收窄到 100–120，r=32 的推进成本 155.4 / 112.9 ms/步；更密锚点、M2 的 `r_p` 敏感性、FOM 快照缓存三项已由补救二批承接（见下条）。复现旧证据须 `--rank 16 --stationarity-tol 0`。机制与证据见 [`docs/rom.md`](docs/rom.md) §Re 参数化 ROM → 补救；执行记录：[`.agents/plans/phase6-re-param-remedy.md`](.agents/plans/phase6-re-param-remedy.md)。
+- ✅ **Re 参数化涡街 ROM 补救二批（2026-12-19 完成）** — 承接补救一批留下的三项未决（[`docs/rom.md`](docs/rom.md) §Re 参数化 ROM → 补救）。**FOM 快照缓存**交付：`python/rom/fom_cache.py`（纯 numpy）+ `--re-sweep` 流程 opt-in 的 `--fom-cache`——缓存文件 = 契约 v1 npz + 力系数历史三键，键 = (Re, grid, dt, T, 快照节拍, 力系数节拍, rho) + `cache_version`，读语义只有命中 / 未命中 / 报错（不静默重算），升版规则钉死"改数值必升版"；保真对照：R2 证据配置冷 / 热启动的过滤后 stdout 均与 R2 日志 41 行逐行相同，实测 R2 配置冷启动 143 min → 热启动 70 min。**`r_p` 敏感性**：`r_p`=64 补救证据配置上 M2 的原轨迹门③（M1 0.0048、M2 0.0100 均 ≤ 0.0174，A1–A3 保持）。**更密锚点**（R2 协议下 Re=90 被护栏拒绝 → 改 T=300、窗口 [150,300]、`r_p`=64；Re=80 纳入后可作成员）：三个 held-out target（95 / 105 / 85）的幅值 / 周期 / 包络门全过，但轨迹门未稳定通过（95 上 M1 未过、105 与 85 上各有一变体未过），**覆盖声明不写**；`r_p`=128 的三条诊断表明它**不是一般性的补救**（只在 95 上把两个变体都带过门），但让 M1 与 M2 彼此吻合——剩余误差为两者共有，指向 r=32 的速度联合基。机制、表格与逐门裁决见 [`docs/rom.md`](docs/rom.md) §Re 参数化 ROM → 补救二批；执行记录：[`.agents/plans/phase6-re-param-tail.md`](.agents/plans/phase6-re-param-tail.md)。
+- **条件触发候选**（Phase 6 后续工作，出现稳定跨会话需求时再立项）：**meshgen MCP**（`mesh_su2` 薄封装，条件同上文 Phase 5 登记项）；**ROM 分析 MCP**（`python/rom/` 的 POD/DMD/快照分析工具封装；含长运行的 `generate_snapshots` 类工具须按 `run_case` 的后台运行/审批语义设计；出现稳定跨会话需求时再评估）。
 
 ### Phase 7（2026-12-14 登记，候选）：神经 ROM 与神经算子
 
-尚未立项；方向复用 Phase 6 的快照契约 v1（`u/v/p` + `cx/cy`），PyTorch 作为可选依赖（惰性 import，不进入 `python/rom/` 核心与默认 CI 门控）：
+尚未立项，排在 Phase 6 补救二批之后；方向复用 Phase 6 的快照契约 v1（`u/v/p` + `cx/cy`），PyTorch 作为可选依赖（惰性 import，不进入 `python/rom/` 核心与默认 CI 门控）：
 
-- **非侵入式 POD-NN** — 复用现有 POD 基，用 MLP / Neural ODE / 时序网络学习参数映射（如方腔 Re → a）或隐空间系数演化；网格无关、训练轻量，可直接与 `cavity_galerkin.py` 同台对比。
+- **非侵入式 POD-NN** — 复用现有 POD 基，用 MLP / Neural ODE / 时序网络学习参数映射（如方腔 Re → a）或隐空间系数演化；网格无关、训练轻量，可直接与 `cavity_galerkin.py` 同台对比。**首批范围（2026-12-14 商定）**：方腔定态 Re → a，并入 cavity 定态 Re 参数化 ROM 的 Re 加密族——它同时是 POD-NN 的训练样本与该 ROM 门④（[`docs/rom.md`](docs/rom.md) §cavity 定态 Re 参数化 ROM）的探针。
 - **非线性流形（Autoencoder + 隐空间动力学）** — 以卷积/图自编码器替代线性 POD，压低强对流或宽 Re 范围下的可表示性地板。
 - **物理 + 神经网络混合闭包** — 保留 M2 的二次算子与椭圆压力求解框架，仅用轻量网络学习截断模态闭包或跨 Re 残差修正，规避 6.5b 已证实的纯数据外推发散风险、守住长视界稳定性。
 - **2D FNO（规则网格原型）** — 面向笛卡尔算例（方腔、对流-扩散、Taylor–Green、Stokes 等）的稳态或单步神经算子，优先在稳态/快算例上对照 POD-Galerkin 的离线样本成本、精度与毫秒级推理耗时；多步滚动需关注离散守恒性与长期漂移。
@@ -244,6 +248,7 @@ opencode.json               — OpenCode：skill 路径、同一组 MCP server�
 - 工具副作用：`build_and_test` 写 `build/<config>-agent[-py]/`（WSL 实例写 `build/<config>-agent[-py]-wsl/`，或 `FVM_BUILD_ROOT` 下的同名目录；异步模式另写 `ctest_async.log` 与 `mcp_ctest.json`，无 `host` 字段的旧格式 marker 视为异宿主、不回收），`run_case` 在 WSL 中创建 case 目录并启动 `foamRun`，其余工具全部只读。ascii-only 限制见 [`AGENTS.md`](AGENTS.md) 的「MCP 服务器」小节。
 - `build_and_test` 返回结构化 JSON：成功含 `ok`/`config`/`build_dir`/`stage`/`tests`/`report`；失败附 `first_error`（按 CMake > ninja `FAILED:` > MSVC `error C<n>` > `error:` > ctest 的优先级取首行）、截断的 `tail` 与 `log_path`——完整未截断 transcript 只写入构建目录的 `build_and_test.log`。`run=application/all` 默认后台执行（`wait=false`，规避客户端 ~300s 工具调用超时）：立即返回 `stage=test-async`，随后轮询 `test_status` 直到 `finished`/`timeout`/`stale`，终态字段与同步路径同构。`run=application` 默认跑 `application_default` 标签子集（5 条，成员在 `CMakeLists.txt`，与 CI 默认一致）；`full=true` 跑整层，或用 `tests` 正则传给 `ctest -R`（子串匹配需 `$` 锚定；空匹配经 `--no-tests=error` 显式失败；与 `full` 互斥）。
 - `build_and_test` 另有可选参数 `cmake_args`（字符串，默认空）：仅接受 `-D<NAME>=<VALUE>` 形式的 token（空白分隔、逐个校验），合法则追加到 cmake configure 命令末尾，非法 token 直接报错——ON 模式选项（如 `-DFVM_BUILD_AMGCL=ON`）的验证通道。
+- ZCode 侧 `.zcode/config.json` 给 Windows 实例设了 `FVM_MCP_SYNC_ONLY=1`：server 一律同步执行，不起后台 ctest（原因见 `.agents/mcp/build_and_test_server.py` 中 `SYNC_ONLY` 处的注释：该 harness 会把脱离的后台孙进程卡在解释器启动处，请求期内的子进程不受影响），因此 `test_status` 没有可轮询的对象。同步运行会超出客户端约 30 s 的工具调用超时：客户端报 `timed out after 30000ms`（2026-12-18 实测，`build_and_test(Release, python=true, run=unit)`，ctest 实际 44 s），**这不是失败**——server 在沙箱外照常跑完，结果落在 `build/<config>-agent[-py]/build_and_test.log`，读 ctest 汇总行（`100% tests passed, 0 tests failed out of N` 与 `Total Test time`）即可，不要重跑；需要等待时用只读的循环检查该行。
 - `run_status` 的状态为 `running` / `finished` / `failed` / `stale` / `unknown`；`stale` 表示启动器进程已死且没有 `.exitcode`（例如 server 重启），需要重跑 case。启动器 PID 记录在 case 目录的 `.launcher_pid`（`kill -0` + `/proc/<pid>/cmdline` 含 case 路径双重校验，防 PID 复用）。
 - 审批模式记录在 `.codex/config.toml`：当前仅 `run_case` 需要审批；`build_and_test`（含 WSL 实例）免批（副作用仅限仓库内 `build/`、`FVM_BUILD_ROOT` 覆盖指定的构建根与各自 vcpkg 缓存，且持久 implementer 工作流依赖无人工介入的中间编译检查），`openfoam` 的只读工具默认免批；三个只读子 agent（explorer/reviewer/test-triage）的 toml 另有"禁调 `build_and_test`/`run_case`"的指令。OpenCode 侧在 `opencode.json` 对齐同一契约：V2 `permissions` 数组中 `openfoam_run_case` 为 `ask`、其余 openfoam 工具走默认放行，shell 规则 deny 一切 `cmake`/`ctest`/`ninja`/`fvm_tests` 直调（强制走 `build-and-test` MCP 工具）。ZCode 侧在 `.zcode/config.json` 注册同一组 server 并自动连接，但没有 per-tool 审批与 shell deny 机制：`run_case` 需确认改由 AGENTS.md 的行为约定承担（ZCode 会话中调用 `run_case` 前先征得用户同意），shell 直调 cmake/ctest 的禁令同样以 AGENTS.md 指令为准。Claude Code 侧在 `.claude/settings.json` 用 permissions 强制同一契约：`mcp__openfoam__run_case` 为 `ask`（ask 优先于 allow），`build-and-test`（含 WSL 实例）的全部工具与 openfoam 六个只读工具为 `allow`，直调 `cmake`/`ctest`/`ninja`/`*fvm_tests*` 的 Bash 与 PowerShell 命令为 `deny`。Antigravity 侧通过工作区插件 `.agents/plugins/fvm-harness/hooks.json` + `hooks/pre_tool_guard.py`（`PreToolUse`）对齐同一契约：`run_command` 直调 `cmake`/`ctest`/`ninja`（含复合命令与引号路径）或含 `fvm_tests` 返回 `deny`，`call_mcp_tool`（lazy）与 `mcp_*`（eager）两种形态下命中 `openfoam` `run_case`（含插件前缀 `fvm-harness_openfoam`）返回 `force_ask`，其余工具放行。
 - openfoam 字段映射假定结构网格：`nx*ny` 必须等于网格单元数，`grid[j][i] = cell j*nx+i`，面通量从 OpenFOAM 的 owner→neighbour 约定转换到本项目的 `+x/+y` 约定。
@@ -297,9 +302,9 @@ build-and-test 的分层与异步路径（`run=unit` 同步、`run=application` 
 
 - [`docs/core.md`](docs/core.md) — core 模块：基础类型、mesh abstraction 与 field/flux 表示。
 - [`docs/math.md`](docs/math.md) — math 模块：sparse matrix assembly 与 linear solver backends。
-- [`docs/io.md`](docs/io.md) — io 模块：VTK `.vti`/`.vtu` 输出。
+- [`docs/io.md`](docs/io.md) — io 模块：`.su2` 网格输入（`readSu2`）与 VTK `.vti`/`.vtu` 输出。
 - [`docs/numerical.md`](docs/numerical.md) — numerical 模块：算子、SIMPLE/PISO 设计与 OpenFOAM cross-check 结论。
 - [`docs/python.md`](docs/python.md) — `pyfvm` bindings：机制、API、约定与测试分工。
 - [`docs/tests.md`](docs/tests.md) — 测试层：ctest 三层架构、注册点、分层验证粒度与已知坑。
-- [`docs/rom.md`](docs/rom.md) — ROM：快照契约 v1、POD/exact DMD 算法、已验证结论与 Phase 6 后续批次。
+- [`docs/rom.md`](docs/rom.md) — ROM：快照契约 v1、POD/exact DMD、Galerkin ROM 与压力响应的演进（投影 → M1 压力入基 → M2 约化压力解）、Re 参数化 ROM（涡街瞬态与方腔定态，含补救一批 / 二批）、已验证结论与后续候选。
 - 代码约定与 agent 工作流见 [`AGENTS.md`](AGENTS.md)。

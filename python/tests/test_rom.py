@@ -16,6 +16,7 @@ Run:  python -m unittest discover -s python/tests -v
 FVM_BUILD_PYTHON=ON)
 """
 
+import json
 import math
 import os
 import sys
@@ -30,6 +31,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 ".."))
 
 from rom import SnapshotCollector, dmd, load_snapshots, pod_decompose  # noqa: E402
+from rom import fom_cache  # noqa: E402
 from rom.galerkin import GalerkinRom  # noqa: E402
 from rom.limit_cycle import (block_stationarity,  # noqa: E402
                              local_extrema, oscillation_metrics)
@@ -314,6 +316,205 @@ class TestSnapshotContract(unittest.TestCase):
             np.savez(path, **payload)
             with self.assertRaises(ValueError):
                 load_snapshots(path)
+
+
+class TestFomCache(unittest.TestCase):
+    """FOM snapshot cache roundtrip and error paths (numpy only): a
+    contract v1 npz written through ``SnapshotCollector.save`` plus
+    three history keys, keyed by ``fom_params`` (plan phase 6 remedy
+    batch 2, D1/D2/D6)."""
+
+    def _params(self):
+        return fom_cache.fom_params(re=100.0, grid="coarse", dt=0.01,
+                                    end_time=250.0, snap_every=5,
+                                    sample=10, rho=1.0)
+
+    @staticmethod
+    def _collector():
+        rng = np.random.default_rng(0)
+        collector = SnapshotCollector()
+        for k in range(6):
+            u = rng.standard_normal(8)
+            v = rng.standard_normal(8)
+            p = rng.standard_normal(8)
+            collector.append(0.5 * k, u, v, p)
+        return collector
+
+    @staticmethod
+    def _history():
+        return [(0.1 * k, 1.3 + 0.02 * k, 0.25 * math.sin(0.7 * k))
+                for k in range(5)]
+
+    def test_roundtrip_is_bitwise(self):
+        params = self._params()
+        collector = self._collector()
+        history = self._history()
+        cx = np.linspace(0.0, 1.0, 8)
+        cy = np.linspace(0.0, 1.0, 8)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = fom_cache.cache_path(tmp, params)
+            saved = fom_cache.save_fom(path, collector, history, params,
+                                       cx=cx, cy=cy)
+            self.assertEqual(saved, path)
+            self.assertTrue(path.is_file())
+            cached = fom_cache.load_fom(path, params)
+
+        self.assertEqual(len(cached), 6)
+        self.assertTrue(np.array_equal(cached.times, collector.times))
+        for field in ("u", "v", "p"):
+            self.assertTrue(np.array_equal(getattr(cached, field),
+                                           getattr(collector, field)))
+        rows = np.asarray(history, dtype=np.float64)
+        for name, column in (("history_t", 0), ("history_cd", 1),
+                             ("history_cl", 2)):
+            self.assertTrue(np.array_equal(getattr(cached, name),
+                                           rows[:, column]))
+        for arr in (cached.times, cached.u, cached.v, cached.p,
+                    cached.history_t, cached.history_cd,
+                    cached.history_cl):
+            self.assertFalse(arr.flags.writeable)
+
+    def test_file_name_encodes_the_key(self):
+        params = self._params()
+        self.assertEqual(
+            fom_cache.cache_path("anywhere", params).name,
+            "fom_re100_coarse_dt0.01_T250_snap5_sample10.npz")
+        other = dict(params, re=110.0)
+        self.assertNotEqual(
+            fom_cache.cache_path("anywhere", other).name,
+            fom_cache.cache_path("anywhere", params).name)
+
+    def test_missing_file_is_a_miss(self):
+        params = self._params()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = fom_cache.cache_path(tmp, params)
+            self.assertFalse(path.exists())
+            self.assertIsNone(fom_cache.load_fom(path, params))
+            self.assertEqual(os.listdir(tmp), [])
+
+    def test_older_cache_version_is_a_miss(self):
+        params = self._params()
+        collector = self._collector()
+        history = self._history()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = fom_cache.cache_path(tmp, params)
+            fom_cache.save_fom(path, collector, history, params,
+                               cache_version=fom_cache.CACHE_VERSION - 1)
+            self.assertIsNone(fom_cache.load_fom(path, params))
+
+    def test_newer_cache_version_is_rejected(self):
+        params = self._params()
+        collector = self._collector()
+        history = self._history()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = fom_cache.cache_path(tmp, params)
+            fom_cache.save_fom(path, collector, history, params,
+                               cache_version=fom_cache.CACHE_VERSION + 1)
+            with self.assertRaises(RuntimeError):
+                fom_cache.load_fom(path, params)
+
+    def test_key_mismatch_is_rejected(self):
+        params = self._params()
+        collector = self._collector()
+        history = self._history()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = fom_cache.cache_path(tmp, params)
+            fom_cache.save_fom(path, collector, history, params)
+            other = dict(params, dt=0.02)
+            with self.assertRaises(RuntimeError):
+                fom_cache.load_fom(path, other)
+
+    def test_unreadable_file_is_rejected(self):
+        params = self._params()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = fom_cache.cache_path(tmp, params)
+            with open(path, "wb") as fh:
+                fh.write(b"definitely not an npz file")
+            with self.assertRaises(RuntimeError) as cm:
+                fom_cache.load_fom(path, params)
+            self.assertIn(str(path), str(cm.exception))
+
+    def test_missing_history_is_rejected(self):
+        params = self._params()
+        collector = self._collector()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = fom_cache.cache_path(tmp, params)
+            collector.save(path, params=params)
+            with self.assertRaises(RuntimeError):
+                fom_cache.load_fom(path, params)
+
+    def test_save_extra_keys_are_additive(self):
+        collector = self._collector()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "extra.npz")
+            collector.save(path, case="extra_case", params={"a": 1.0},
+                           extra={"k": np.arange(3)})
+            with np.load(path) as npz:
+                self.assertIn("k", npz.files)
+                np.testing.assert_array_equal(npz["k"], np.arange(3))
+            data = load_snapshots(path)
+        self.assertEqual(data.case, "extra_case")
+        self.assertEqual(data.params, {"a": 1.0})
+        np.testing.assert_array_equal(data.t, collector.times)
+        for field in ("u", "v", "p"):
+            np.testing.assert_array_equal(getattr(data, field),
+                                          getattr(collector, field))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "collide.npz")
+            with self.assertRaises(ValueError):
+                collector.save(path, extra={"t": np.arange(3)})
+
+    @staticmethod
+    def _saved_payload(path):
+        """All keys of a saved cache file as a mutable payload dict
+        (the rewrite pattern of test_load_rejects_unknown_format_
+        version)."""
+        with np.load(path) as npz:
+            return {key: npz[key] for key in npz.files}
+
+    def test_missing_cache_version_is_rejected(self):
+        params = self._params()
+        collector = self._collector()
+        history = self._history()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = fom_cache.cache_path(tmp, params)
+            fom_cache.save_fom(path, collector, history, params)
+            payload = self._saved_payload(path)
+            stored = json.loads(np.asarray(payload["params"]).item())
+            del stored["cache_version"]
+            payload["params"] = json.dumps(stored)
+            np.savez(path, **payload)
+            with self.assertRaises(RuntimeError):
+                fom_cache.load_fom(path, params)
+
+    def test_non_numeric_cache_version_is_rejected(self):
+        params = self._params()
+        collector = self._collector()
+        history = self._history()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = fom_cache.cache_path(tmp, params)
+            fom_cache.save_fom(path, collector, history, params)
+            payload = self._saved_payload(path)
+            stored = json.loads(np.asarray(payload["params"]).item())
+            stored["cache_version"] = "1"  # a string, not a number
+            payload["params"] = json.dumps(stored)
+            np.savez(path, **payload)
+            with self.assertRaises(RuntimeError):
+                fom_cache.load_fom(path, params)
+
+    def test_inconsistent_history_shapes_is_rejected(self):
+        params = self._params()
+        collector = self._collector()
+        history = self._history()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = fom_cache.cache_path(tmp, params)
+            fom_cache.save_fom(path, collector, history, params)
+            payload = self._saved_payload(path)
+            payload["history_cd"] = np.concatenate(
+                (payload["history_cd"], [0.0]))  # (H,) -> (H + 1,)
+            np.savez(path, **payload)
+            with self.assertRaises(RuntimeError):
+                fom_cache.load_fom(path, params)
 
 
 @unittest.skipIf(not HAVE_PYFVM, "pyfvm extension not built")

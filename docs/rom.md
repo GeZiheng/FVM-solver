@@ -30,7 +30,7 @@ FOM: pyfvm PISO (n_steps=1 逐步循环)
 | `u` / `v` / `p` | (S, N) float64 | **行=快照**；单元顺序=pyfvm cell 顺序（结构网格 `j*nx+i`，SU2=reader 顺序） |
 | `cx` / `cy` | (N,) float64 | 单元中心坐标（可选；外部项目重建几何用） |
 
-校验与错误路径：`SnapshotCollector.save` 拒绝 S<2、非严格递增 t、三场形状不一致；`load_snapshots` 拒绝缺失 key、`format_version != 1`、违反形状契约。`to_numpy()` 是存活视图，**禁止把视图存进快照栈**——append 时立即拷贝。`times`/`u`/`v`/`p` 属性**每次访问都重新堆叠**全部快照（`np.stack`）：循环里应先取出一次再索引，逐行访问 `collector.u[idx]` 等于每行一次全量拷贝。6.2 若需通量快照，走版本化新增 key（如 `face_phi`），不破坏 v1 读取。
+校验与错误路径：`SnapshotCollector.save` 拒绝 S<2、非严格递增 t、三场形状不一致；`load_snapshots` 拒绝缺失 key、`format_version != 1`、违反形状契约。`save` 另接受可选 `extra`（`{key: array-like}`）：按键并入 npz——契约"只增不改"的演化方式，与既有键重名抛 `ValueError`；`extra=None` 时写出的文件与之前逐位相同，`load_snapshots` 忽略未知键。`to_numpy()` 是存活视图，**禁止把视图存进快照栈**——append 时立即拷贝。`times`/`u`/`v`/`p` 属性**每次访问都重新堆叠**全部快照（`np.stack`）：循环里应先取出一次再索引，逐行访问 `collector.u[idx]` 等于每行一次全量拷贝。6.2 若需通量快照，走版本化新增 key（如 `face_phi`），不破坏 v1 读取。
 
 ## POD（`rom.pod_decompose`）
 
@@ -439,6 +439,98 @@ M1 于 t≈120（step ~1962）发散：max|a_u| 3.6 → 208、精确仿射对角
 
 **代价与取舍**：r=32 使在线成本自 r=16 的 51.5 / 30.1 ms/步（2026-11-24 记录）升到 155.4 / 112.9 ms/步（M1 / M2；同机不同日的单次测量，约 3.0× / 3.8×）。证据配置的 Re 覆盖自 80–120 收窄到 100–120（本批明确接受的取舍；保住 80–120 需要更密锚点）。`--rank` 帮助文本引用 2026-12-03 诊断在定常两成员基上的数字：目标点幅值 94.4% / 97.2% / 97.9%、err|FOM 0.1208 / 0.0681 / 0.0438（r = 16 / 24 / 32）。复现 2026-11-24/26 的旧证据须 `--rank 16 --stationarity-tol 0`（此时与旧运行逐位一致）。产物（git 忽略）：`output/vortex_shedding_galerkin/reparam_sweep100-120_target110.csv` 与 `.spectrum.csv`。执行记录：`.agents/plans/phase6-re-param-remedy.md`。
 
+### 补救二批：FOM 快照缓存 + `r_p` 敏感性 + 更密锚点（2026-12-19）
+
+承接补救一批的三项未决（FOM 结果不落盘、M2 尾段误差、Re 覆盖收窄到 100–120）。
+执行记录：`.agents/plans/phase6-re-param-tail.md`。
+
+**缓存机制**。新模块 `python/rom/fom_cache.py`（纯 numpy + 标准库，不 import pyfvm）：
+缓存文件就是一份契约 v1 npz（经 `SnapshotCollector.save` 写出，
+`case="vortex_shedding_galerkin/fom"`）外加三个力系数历史键
+`history_t` / `history_cd` / `history_cl`。键 = (Re, grid, dt, T, 快照节拍, 力系数节拍, rho)
++ `cache_version`（`fom_params` 是唯一出处）；文件名把键写死、便于人工辨认与删除：
+`fom_re{Re:g}_{grid}_dt{dt:g}_T{T:g}_snap{K}_sample{S}.npz`，目录
+`output/vortex_shedding_galerkin/fom_cache/`（git 忽略；T=250 下每个 Re ≈ 484 MiB）。
+缓存存**全程序列**（含 t=0 与窗口之前的快照），不存窗口切片——`--window-frac`、
+`--rank`、`--pressure-rank` 都不在键里，改动它们全部命中。读语义只有三态：文件不存在 →
+未命中（重算并写盘）；损坏、键与文件名不一致、`cache_version` 更新或缺失 → `RuntimeError`
+（消息给出删除重算的处置办法）——**不静默重算**；存储版本小于当前 → 按未命中重算并覆盖。
+写入原子（`<stem>.<pid>.tmp.npz` + `os.replace`，被杀掉的运行不留半截正式文件）。
+升版规则（模块 docstring）：凡改变 `run()` 数值结果的改动——种子、BC、`make_piso_config`、
+采样节拍、求解器数值内核——必须把 `CACHE_VERSION` 加一。驱动的 `--fom-cache` 是 opt-in、
+仅 `--re-sweep` 流程（默认路径不写任何新文件）：命中时重建网格与边界条件（确定性，
+与 `run()` 同源）、只跳过 FOM 求解，采集入口统一为 `fom_run(re, args)`。
+
+**保真证据**。短程冒烟（T=40、三 Re）冷 / 热一致：热启动 3 次命中、0 条 FOM 进度行，
+过滤后的 stdout 15 行逐行相同；R2 证据配置冷、热两次运行的过滤后 stdout 均与
+`build/reparam_remedy_r2b.log` 41 行逐行相同（热启动运行在审查意见落实后的代码上）；
+CSV 层面同样成立（R2 证据 CSV 与 X1 冷启动副本逐字节相同）。
+
+**`r_p` 敏感性**（R2 配置、r=32、target 110；参与门判定的 32 / 48 / 64 三档 envelope
+两变体均为 1.000）：
+
+| `r_p` | 累计能量 | M1：err / amp% / period% | M2：err / amp% / period% | Δperiod(M2−M1) | M2 vs M1 rel dev（u, v） | ms/步 M1 / M2 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 32 | 0.999983 | 0.0083 / 98.6 / +0.09 | 0.0438 / 97.9 / +0.36 | +0.27 | 1.93e-01, 1.82e-01 | 155.4 / 112.9 |
+| 48 | 0.999999 | 0.0197 / 98.6 / +0.13 | 0.0164 / 98.7 / +0.12 | −0.01 | 2.03e-02, 1.88e-02 | 141.0 / 111.7 |
+| 64 | 1.000000 | 0.0048 / 99.1 / −0.04 | 0.0100 / 99.0 / +0.06 | +0.10 | 7.68e-02, 7.31e-02 | 149.7 / 114.9 |
+| 128 | 1.000000 | 0.0050 / 99.1 / +0.00 | 0.0059 / 99.2 / +0.01 | +0.01 | 8.08e-03, 7.48e-03 | 129.6 / 166.8 |
+
+裁决（补救门③的判据：存在 `r_p` 使 M1、M2 的 err|FOM 尾段同时 ≤ 0.0174 且 A1–A3 保持）：
+`r_p`=48 时 M2 过门（0.0164）但 M1 退化到 0.0197 → 不过；**`r_p`=64 时 M1 0.0048、
+M2 0.0100 均过，A1–A3 保持 → 通过**（按预注册停止规则，128 不作为门来测）。读法：M1 的
+周期偏差对 `r_p` 非单调（48 处的 0.0197 是序列里的离群点），M2 单调下降，128 显示收敛
+（周期偏差归零、M2 与 M1 的轨迹偏差再降一个量级，0.077 → 0.008）——64 处的通过不是偶然
+过零。ms/步：32 行取自补救一批 R2 证据运行，48 行与 X1 热启动并行时测得，其余为单独
+运行——同机不同时点的单次测量，约 ±10% 波动。
+
+**更密锚点**（X3a / X3b）。R2 协议（T=250、窗口 0.6）下 Re=90 被护栏拒绝（块 1 Cl 幅值
+−4.46%，块 2 −0.33%、块 3 起 ≤ 0.03%，exit 1，未进入拟合）→ 按预注册阶梯改用 T=300、
+`--window-frac 0.5`（窗口 [150,300]，仍 15000 步），`r_p` 取 R2 通过的 64。此协议下三个
+target 的护栏全部通过——**Re=80 作为成员被接受**（0.74%，target 85 为 1.01%；target 95
+一轮的成员偏差 0.51 / 0.53 / 0.55 / 0.28 / 0.52%）：
+
+| target | 成员 | union 基（u 重构误差） | M1：err / amp% / period% / env | M2：err / amp% / period% / env | M2 vs M1 rel dev | target FOM St |
+| --- | --- | --- | --- | --- | --- | --- |
+| 95 | {90,100,110,120} | 12004 张（1.436e-03） | 0.0630 / 101.6 / −0.56 / 0.993 | 0.0032 / 99.5 / +0.03 / 1.000 | 0.329, 0.316 | 0.1566 |
+| 105 | {90,100,110,120} | 12004 张（1.436e-03） | 0.0045 / 99.8 / −0.09 / 1.000 | 0.0521 / 98.4 / +0.38 / 1.005 | 0.300, 0.285 | 0.1618 |
+| 85 | {80,90,100,110,120} | 15005 张（2.390e-03） | 0.0311 / 103.2 / −0.48 / 0.992 | 0.0427 / 98.6 / +0.42 / 1.006 | 0.404, 0.401 | 0.1506 |
+
+target FOM（Cd_mean、Cl_amp、Cl 峰数）：95——1.3731 / 0.3269 / 28 峰；105——1.3661 /
+0.3731 / 29 峰；85——1.3825 / 0.2757 / 27 峰。逐门裁决：target 95——**A2（M1 周期
+−0.56%）与 T1（M1 0.0630，门③的 3.6 倍）未过**，M2 全过；target 105——A1–A3 与 T1
+（M1 0.0045）过、**T2 未过（M2 0.0521，门③的 3.0 倍）**；target 85——S2 与 A1–A3 过、
+**T1（M1 0.0311，1.8 倍）与 T2（M2 0.0427，2.5 倍）未过**。幅值 / 周期 / 包络三道门在
+三个 target 上都过，但轨迹门未稳定通过，**X3a 与 X3b 的覆盖声明均不成立**。读法：两个
+变体的周期偏差符号相反（M1 −0.56 / −0.09 / −0.48%，M2 +0.03 / +0.38 / +0.42%），把 FOM
+夹在中间；成员从 2 个加到 4 个、5 个之后，固定 r=32 的 union 基可表示性变差，轨迹级精度
+随之下降。
+
+**`r_p`=128 诊断**（三个 target；T=300、窗口 0.5、r=32；不参与门的判定）：
+
+| target | 成员数 | M1：err / amp% / period% / env | M2：err / amp% / period% / env | M2 vs M1 rel dev | ms/步 M1 / M2 |
+| --- | --- | --- | --- | --- | --- |
+| 95 | 4 | 0.0114 / 99.2 / +0.14 / 1.002 | 0.0041 / 99.8 / −0.03 / 1.000 | 0.083, 0.080 | 142.3 / 193.7 |
+| 105 | 4 | 0.0636 / 98.2 / +0.47 / 1.005 | 0.0518 / 98.6 / +0.35 / 1.004 | 0.066, 0.062 | 136.9 / 185.1 |
+| 85 | 5 | 0.0306 / 99.0 / +0.29 / 1.004 | 0.0356 / 99.4 / +0.30 / 1.005 | 0.037, 0.038 | 139.7 / 177.0 |
+
+读法：`r_p`=128 只在 target 95 上把两个变体都带过门③（M1 0.0630 → 0.0114）；105 上 M2
+不变（0.0521 → 0.0518）而 M1 变差（0.0045 → 0.0636）；85 上两个都不过——**不是一般性的
+补救**，预注册裁决不变。但三个 target 上它都让 M1 与 M2 彼此吻合到 0.037–0.083（`r_p`=64
+时是 0.30–0.40）：压力处理不再是两者的分歧来源，剩余误差为两者共有——指向 r=32 的速度
+联合基与跨 Re 的参数插值。
+
+**经验**：`r_p` ≥ 64 只补救证据配置；固定 r=32 的速度联合基随成员数增加可表示性变差
+（u 重构误差 1.1e-3 → 1.4e-3 → 2.4e-3），是轨迹级精度的瓶颈候选；M2 在大 `r_p` 下比 M1
+慢（128 时 177–194 ms/步，慢 27–36%）；窗口缩到 0.4 不可用（块长 16.7 个时间单位不足
+3 个周期，`block_stationarity` 的 `min_peaks=3` 直接报错）；Re=80 作为成员需要长窗口协议
+（t≈150 才定常）。
+
+**实测成本**：FOM 17–18 min/Re（T=250，此前按 11 min 估算）、21–31 min/Re（T=300、
+两进程并行）；离线拟合约 9 min（两成员）、约 12–13 min（四、五成员）；R2 配置冷启动全程
+143 min、热启动 70 min。内存峰值未采到（采样脚本单位换算有误），只有进程初期 2.8 GB 的
+单点读数（空闲 13 GB）。
+
 ## cavity 定态 Re 参数化 ROM（稳态 ROM，2026-12-03）
 
 涡街的 Re 参数化在线推进的是极限环；方腔的稳态解随 Re 连续变形，是 Re 参数化的另一种形态：**POD 基取自一族稳态 FOM 解，定态直接作为降阶稳态右端的零点求出**，不做时间推进。驱动 `python/examples/cavity_galerkin.py`（参数与产物见[`docs/python.md`](python.md)）；只复用 `python/rom` 的现有接口，零 C++ / 零绑定 / 零`rom` 包改动。执行记录：`.agents/plans/phase6-rom-visualization-cavity-re.md`。
@@ -527,11 +619,13 @@ pod_decompose(data.u)            # 能量谱 / err(r)
 dmd(data.u[2000:], 0.05)         # 窗口 DMD → dominant_frequency() → St
 ```
 
-测试：`python/tests/test_rom.py` 40 用例（POD 代数 ×2、DMD 双正弦合成信号 ×1、npz 契约往返+错误路径 ×3、TG 32² 端到端冒烟 ×1、Galerkin TG ×4、Galerkin 投影 ×5（含 6.5a 去重轨迹恒等）、离线预计算 ×4（`TestPrecomputedRom`，6.5b）、压力入基 ×4（`TestReducedPressureRom`，6.5c，含 6000 步稳定性与 dt_p>0 校验）、约化压力解 ×4（`TestReducedPressureSolve`，6.5c M2，含 rhs/轨迹/2000 步稳定性/空基校验）、边界参数化 ×2（`TestParameterizedRom`，Phase 6 验证算例，含参数化 rhs 对照与轨迹）、Re 参数化 ×3（`TestReParametrizedRom`，6.4 登记项收尾，含配对拒绝/插值 ν rhs 对照/轨迹有限性）、极限环定常性诊断 ×7（`TestLimitCycle`，`rom.limit_cycle` 纯 numpy，含平直/幅值瞬态/均值漂移/周期漂移/短历史拒绝）），随 `pyfvm_tests` 自动收编（pyfvm_tests 89 = test_pyfvm 49 + test_rom 40）；`rom` 包核心不 import pyfvm（`rom.galerkin`/`rom.precomputed` 惰性 import），代数/契约用例无需扩展构建（pyfvm 缺失时 TG 冒烟与 Galerkin/投影/预计算/压力入基用例 skip）。
+测试：`python/tests/test_rom.py` 52 用例（POD 代数 ×2、DMD 双正弦合成信号 ×1、npz 契约往返+错误路径 ×3、TG 32² 端到端冒烟 ×1、Galerkin TG ×4、Galerkin 投影 ×5（含 6.5a 去重轨迹恒等）、离线预计算 ×4（`TestPrecomputedRom`，6.5b）、压力入基 ×4（`TestReducedPressureRom`，6.5c，含 6000 步稳定性与 dt_p>0 校验）、约化压力解 ×4（`TestReducedPressureSolve`，6.5c M2，含 rhs/轨迹/2000 步稳定性/空基校验）、边界参数化 ×2（`TestParameterizedRom`，Phase 6 验证算例，含参数化 rhs 对照与轨迹）、Re 参数化 ×3（`TestReParametrizedRom`，6.4 登记项收尾，含配对拒绝/插值 ν rhs 对照/轨迹有限性）、极限环定常性诊断 ×7（`TestLimitCycle`，`rom.limit_cycle` 纯 numpy，含平直/幅值瞬态/均值漂移/周期漂移/短历史拒绝）、FOM 缓存 ×12（`TestFomCache`，纯 numpy，含逐位往返/文件名编码键/缺失与旧版本按未命中/新版本与损坏与键不一致与历史形状缺失的拒绝/`save(extra)` 只增不改）），随 `pyfvm_tests` 自动收编（pyfvm_tests 101 = test_pyfvm 49 + test_rom 52）；`rom` 包核心不 import pyfvm（`rom.galerkin`/`rom.precomputed` 惰性 import），代数/契约用例无需扩展构建（pyfvm 缺失时 TG 冒烟与 Galerkin/投影/预计算/压力入基用例 skip）。
 
 ## 后续批次与已知问题
 
-- ✅ **6.2 pyfvm 装配矩阵绑定（2026-11-13 完成）**——`fvm.assemble_momentum`（用法与契约见 `docs/python.md` §API 一览）。原未决问题全部落地：暴露**稳态单次装配**（`dt=0` 给 `A_sp`/`b_sp`，质量阵 `M = ρ·diag(V)` 无需装配）；finalize 语义 = 返回 finalized COO（压缩后无重复项）；装配状态无所有权耦合（每次调用按传入状态独立装配，干净但每次重算——降阶步粒度下开销可忽略）。分离恒等式 $A_{\mathrm{tr}} = \theta\,A_{\mathrm{sp}} + \mathrm{diag}(\rho V/\mathrm{dt})$、$b_{\mathrm{tr}} = b_{\mathrm{sp}} + (\rho V/\mathrm{dt})\,u^{n} - (1-\theta)\,(A_{\mathrm{sp}}\,u^{n})$ 由 `test_pyfvm.py::TestAssembleMomentum` 契约锁定；压力项语义：逐单元 $b_P = b^{\mathrm{np}}_P - (\nabla p)_P\,V_P$（`rhs_no_pressure` 即 $b^{\mathrm{np}}$），velocity-only ROM 传零压场 + Neumann-p 即剥离压力源。
+### 已交付的登记项
+
+- ✅ **6.2 pyfvm 装配矩阵绑定（2026-11-13 完成）**——`pyfvm.assemble_momentum`（用法与契约见 `docs/python.md` §API 一览）。原未决问题全部落地：暴露**稳态单次装配**（`dt=0` 给 `A_sp`/`b_sp`，质量阵 `M = ρ·diag(V)` 无需装配）；finalize 语义 = 返回 finalized COO（压缩后无重复项）；装配状态无所有权耦合（每次调用按传入状态独立装配，干净但每次重算——降阶步粒度下开销可忽略）。分离恒等式 $A_{\mathrm{tr}} = \theta\,A_{\mathrm{sp}} + \mathrm{diag}(\rho V/\mathrm{dt})$、$b_{\mathrm{tr}} = b_{\mathrm{sp}} + (\rho V/\mathrm{dt})\,u^{n} - (1-\theta)\,(A_{\mathrm{sp}}\,u^{n})$ 由 `test_pyfvm.py::TestAssembleMomentum` 契约锁定；压力项语义：逐单元 $b_P = b^{\mathrm{np}}_P - (\nabla p)_P\,V_P$（`rhs_no_pressure` 即 $b^{\mathrm{np}}$），velocity-only ROM 传零压场 + Neumann-p 即剥离压力源。
 - ✅ **6.3 纯速度 POD-Galerkin ROM（2026-11-13 完成）**——`rom/galerkin.py`（`GalerkinRom`、稠密 SPD `M_r`、RK4、pressure 注入口）+ `taylor_green_galerkin.py`（双变体：零压 vs oracle）+ `vortex_shedding_galerkin.py`（诊断）+ `test_rom.py` 4 用例。证据一句话：TG 16² 上单步一致性 0.0067、oracle 变体稳定在 FOM 离散地板（0.0091 vs oracle|FOM=0.0065），零压变体线性漂移（T=0.3→0.182、T=1.0→43%，对 dt_rom/4 与 32² 不变）确认为结构性压力泄漏——机构正确，漂移全归因压力项（实测表见 Galerkin 节）。
 - ✅ **6.4 预测性压力投影（2026-11-14 完成）**——逐 stage 冻结场压力修正修复结构性泄漏（TG ~8×；涡街 err|FOM 0.117→0.0021、幅值塌缩修复）；瞬态对角变体覆盖 Pe≫2。机制与证据见压力响应的演进节 §6.4，绑定面见 `docs/python.md` §API 一览。Re 参数化 ROM 已于 2026-11-24 交付（ν = 1/Re 复用同一坐标槽位，见 Re 参数化 ROM 节）；
 - ✅ **6.5a 装配去重（2026-11-15 完成）**——融合出口一次装配共享投影与残差导出，轨迹逐位一致；投影变体 −16~30%/步，dt_rom 放大 4× 无损。见压力响应的演进节 §6.5a。
@@ -549,9 +643,17 @@ dmd(data.u[2000:], 0.05)         # 窗口 DMD → dominant_frequency() → St
   2.5 倍）如实未达。代价：Re 覆盖自 80–120 收窄到 100–120，r=32 推进 155.4 / 112.9
   ms/步。机制与证据见 Re 参数化 ROM 节 §补救（2026-12-14）；执行记录：
   `.agents/plans/phase6-re-param-remedy.md`。
-- **Re 参数化涡街 ROM 的后续候选（未立项）**——更密锚点探针覆盖 80–120（如 sweep
-  {90,100,110,120} → target 95 或 105，r=32）；M2 约化压力基 `r_p` 敏感性（r_p > 32
-  能否缩小 M2 相对 M1 的 +0.27% 周期差）；FOM 快照 npz 缓存（上述探针与多秩实验的前置
-  项）；窗口自动裁剪（仅当出现"长运行仍被拒"的实际需求时再议）。
+- ✅ **Re 参数化涡街 ROM 补救二批（2026-12-19 完成）**——FOM 快照 npz 缓存（`rom.fom_cache`
+  + 驱动 `--fom-cache`，同一配置的 FOM 只跑一次，冷 / 热保真逐行对照）+ `r_p` 敏感性
+  （`r_p`=64 补救证据配置上 M2 的原轨迹门③）+ 更密锚点（Re=80 纳入；三个 held-out target
+  的幅值 / 周期 / 包络门全过、轨迹门未稳定通过，覆盖声明不写）。见 Re 参数化 ROM 节
+  §补救二批（2026-12-19）。
+
+### 未立项候选与已知问题
+
+- **Re 参数化涡街 ROM 的后续候选（未立项）**——速度基秩 `r` 的敏感性（`r_p`=128 诊断指向
+  的共同剩余误差）；五成员基在 95 / 105 上的表现（X3b 只测 target 85）；逐成员 end-time
+  （各成员运行时长不同，需要新的命令行语法）；"只推进 M2"的开关（每次 `r_p` 探针省约
+  39 分钟）；窗口自动裁剪（仅当出现"长运行仍被拒"的实际需求时再议）。
 - 条件触发候选：ROM 分析 MCP（README §路线图 Phase 6 登记）；
 - 已知问题：collocated 模态非散度自由（见 POD 节）——其后果已从预测变为**已定量**：纯速度 Galerkin ROM 在 TG 上呈线性误差漂移（T=1.0 达 43%），oracle 压力注入把误差压回 FOM 离散地板（见 Galerkin 节实测表）；该泄漏已量化并可由 6.4 投影模式消除（TG 上 ~8× 泄漏削减，见压力响应的演进节）。Galerkin ROM 继承 FOM 离散误差，TG 的 $\mathrm{dt}^2/h$ 混合项意味着粗 dt 下 FOM 轨迹有精度地板（`docs/numerical.md` Taylor–Green 节）。

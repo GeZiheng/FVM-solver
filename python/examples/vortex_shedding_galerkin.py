@@ -32,6 +32,9 @@ the run when a block's Cl amplitude, Cd mean or period deviates from
 the last block's by more than --stationarity-tol, 0 disables the
 check; the coefficient / error and Strouhal-spectrum curves go to CSV
 under output/<case>/, and --frames writes the reconstruction frames).
+With --fom-cache each Reynolds number's FOM collection is stored once
+as a contract-v1 .npz under output/<case>/fom_cache/ and reloaded by
+later runs (only the FOM solve is skipped).
 
 Run:  python python/examples/vortex_shedding_galerkin.py
       [--grid {coarse,medium,fine}] [--dt DT] [--end-time T] [--re RE]
@@ -39,7 +42,7 @@ Run:  python python/examples/vortex_shedding_galerkin.py
       [--projection] [--precomputed] [--pressure-basis]
       [--pressure-rank RP] [--reduced-pressure] [--timing] [--frames N]
       [--re-sweep RE1,RE2,...] [--re-target RE_T]
-      [--stationarity-tol TOL] [--test]
+      [--stationarity-tol TOL] [--fom-cache] [--test]
 """
 
 import argparse
@@ -48,9 +51,10 @@ import time
 
 import numpy as np
 
-from _common import fvm, report_test, write_csv, write_results
+from _common import fvm, output_path, report_test, write_csv, write_results
 
 from rom import SnapshotCollector, pod_decompose
+from rom import fom_cache
 from rom.galerkin import GalerkinRom
 from rom.limit_cycle import block_stationarity, oscillation_metrics
 from rom.precomputed import (PrecomputedGalerkinRom, ReducedPressureRom,
@@ -66,6 +70,11 @@ from vortex_shedding import DIAMETER, RE, make_mesh, periodic_metrics
 U_INF = 1.0
 LITERATURE_ST = (0.164, 0.167)
 CASE_DIR = "vortex_shedding_galerkin"
+# --fom-cache: one contract-v1 .npz per Reynolds number under
+# output/<CASE_DIR>/<FOM_CACHE_DIR>/ (git-ignored).
+FOM_CACHE_DIR = "fom_cache"
+# Force-coefficient history cadence of the --re-sweep flow, in steps.
+FOM_SAMPLE = 10
 
 
 def make_piso_config(dt):
@@ -125,6 +134,60 @@ def run(re, grid, dt, end_time, snap_every, sample):
         if (step + 1) % 500 == 0:
             print(f"t = {(step + 1) * dt:7.2f}  ({step + 1}/{steps})",
                   flush=True)
+    return mesh, collector, history, (bc_u, bc_v, bc_p)
+
+
+def fom_run(re, args):
+    """--re-sweep FOM collection behind the opt-in --fom-cache disk
+    cache (rom.fom_cache); returns the same tuple as run().
+
+    Without --fom-cache this is a plain run() call (bit-identical to
+    the previous behaviour, nothing is written).  With --fom-cache the
+    collection is keyed by (Re, grid, dt, end time, snapshot stride,
+    history cadence, rho) and stored once as a contract-v1 .npz under
+    output/<case>/fom_cache/: a hit rebuilds the mesh and boundary
+    conditions (both deterministic) and restores the history, so only
+    the FOM solve is skipped.  The cache stores the FULL sequence, so
+    --window-frac, the ranks and --stationarity-tol are NOT part of
+    the key; the version-bump rule for numerics-changing edits is
+    documented in the rom.fom_cache module docstring.
+    """
+    if not args.fom_cache:
+        return run(re, args.grid, args.dt, args.end_time, args.snap_every,
+                   sample=FOM_SAMPLE)
+    params = fom_cache.fom_params(re=re, grid=args.grid, dt=args.dt,
+                                  end_time=args.end_time,
+                                  snap_every=args.snap_every,
+                                  sample=FOM_SAMPLE, rho=1.0)
+    path = fom_cache.cache_path(output_path(CASE_DIR, FOM_CACHE_DIR),
+                                params)
+    cached = fom_cache.load_fom(path, params)
+    if cached is not None:
+        print(f"Re = {re:g}: FOM cache hit {path.name} "
+              f"({len(cached)} snapshots)", flush=True)
+        mesh = make_mesh(args.grid)
+        bc_u, bc_v, bc_p = configure_boundary_conditions(mesh)
+        history = [(float(t), float(cd), float(cl))
+                   for t, cd, cl in zip(cached.history_t,
+                                        cached.history_cd,
+                                        cached.history_cl)]
+        return mesh, cached, history, (bc_u, bc_v, bc_p)
+    print(f"Re = {re:g}: FOM cache miss, collecting the FOM run",
+          flush=True)
+    mesh, collector, history, (bc_u, bc_v, bc_p) = run(
+        re, args.grid, args.dt, args.end_time, args.snap_every,
+        sample=FOM_SAMPLE)
+    # Cell-centre coordinates, the same call pattern as run()'s seed
+    # loop (the contract cx/cy keys).
+    cx = np.empty(mesh.cell_count())
+    cy = np.empty(mesh.cell_count())
+    for cell in range(mesh.cell_count()):
+        x, y = mesh.cell_centroid(cell)
+        cx[cell], cy[cell] = x, y
+    saved = fom_cache.save_fom(path, collector, history, params,
+                               cx=cx, cy=cy)
+    print(f"Re = {re:g}: FOM cache wrote {saved.name} "
+          f"({saved.stat().st_size / 2**20:.0f} MiB)", flush=True)
     return mesh, collector, history, (bc_u, bc_v, bc_p)
 
 
@@ -306,9 +369,7 @@ def run_re_parametrized(args, res):
     mesh = bc_u = bc_v = bc_p = None
     parts_u, parts_v, nu_parts = [], [], []
     for re in res:
-        run_mesh, collector, run_history, run_bc = run(
-            re, args.grid, args.dt, args.end_time, args.snap_every,
-            sample=10)
+        run_mesh, collector, run_history, run_bc = fom_run(re, args)
         if mesh is None:
             mesh, (bc_u, bc_v, bc_p) = run_mesh, run_bc
         first = window_start(len(collector), args.window_frac)
@@ -365,9 +426,7 @@ def run_re_parametrized(args, res):
           f"{field_fit.holdout_residual:.2e}")
 
     # -- online: advance at the held-out target Re ---------------------
-    _, target, target_history, _ = run(
-        args.re_target, args.grid, args.dt, args.end_time,
-        args.snap_every, sample=10)
+    _, target, target_history, _ = fom_run(args.re_target, args)
     t_first = window_start(len(target), args.window_frac)
     t0 = target.times[t_first]
     check_stationarity(f"target Re = {args.re_target:g}", target_history,
@@ -573,6 +632,13 @@ def main():
                              "period values deviates from the last "
                              "block's by more than this relative "
                              "tolerance; 0 disables the check")
+    parser.add_argument("--fom-cache", action="store_true",
+                        help="--re-sweep flow: store each Reynolds "
+                             "number's FOM collection (snapshots + "
+                             "force-coefficient history) once under "
+                             "output/<case>/fom_cache/ and reload it on "
+                             "later runs with the same Re, grid, dt, "
+                             "end time and snapshot stride")
     parser.add_argument("--dt-rom", type=float, default=None,
                         help="ROM RK4 step (default: the FOM dt)")
     parser.add_argument("--projection", action="store_true",
@@ -649,6 +715,8 @@ def main():
         parser.error("--stationarity-tol must be in [0, 1)")
     if not 0.0 < args.window_frac <= 1.0:
         parser.error("--window-frac must be in (0, 1]")
+    if args.fom_cache and not args.re_sweep:
+        parser.error("--fom-cache is a --re-sweep flow option")
     if args.reduced_pressure and not args.pressure_basis \
             and not args.re_sweep:
         parser.error("--reduced-pressure requires --pressure-basis "
@@ -692,7 +760,7 @@ def main():
     tic = time.perf_counter() if args.timing else None
     mesh, collector, history, (bc_u, bc_v, bc_p) = run(
         args.re, args.grid, args.dt, end_time, args.snap_every,
-        sample=10)
+        sample=FOM_SAMPLE)
     if args.timing:
         print(f"timing FOM collection  : "
               f"{(time.perf_counter() - tic) / fom_steps * 1000.0:7.1f} "
