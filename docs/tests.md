@@ -43,6 +43,10 @@
 | 新增/修改算例或其阈值 | application 子集（`run=application`）；全层用 `full=true`，指定条目用 `tests` 正则 |
 | AMGCL 门控特性 | 以 `cmake_args="-DFVM_BUILD_AMGCL=ON"` 单独验证；多构建树并存时的注意事项见下文 |
 
+## 测试基线（手工维护）
+
+README 与 `AGENTS.md`「项目状态」指向此处，改动测试或做全层验证后更新。unit 层最近一次记录为全绿的是 2026-12-19（`build_and_test(Release, python=true, run=unit)` 2/2 Passed）——`pyfvm_tests` 101 个（= test_pyfvm 49 + test_rom 52）；118 个 C++ 用例（115 + 3 个 AMGCL，后者只存在于 `FVM_BUILD_AMGCL=ON` 的构建中）与 application 层 13 个条目（其中 5 个属于 `application_default`）的全层记录仍是 2026-12-05（2026-12-19 批次零 C++ / 绑定改动）。ROM 示例驱动脚本没有注册到 application 层。
+
 ## 已知坑（操作性）
 
 1. **多构建树 mtime 遮蔽**：`_path.py` 在未设 `FVM_PYFVM_DIR` 时按 mtime 最新在 `build/*/python` 里选扩展。多构建树并存（如 AMGCL ON/OFF 各自验证）时，更晚构建的树会遮蔽目标树，手工 `python -m unittest discover` 出现**假 skip**（如 AMGCL 用例在 OFF pyd 下静默跳过）。手工复跑绑定测试必带 `FVM_PYFVM_DIR=<目标构建树>/python`，或只采信 ctest 结果。

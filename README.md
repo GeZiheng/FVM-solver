@@ -151,7 +151,7 @@ Phase 1–3 为路线图之前的基础：Phase 1 项目骨架（`Mesh`/`Field` 
 - **4.3 任意网格输入与非正交修正（a–c）**：face-first mesh abstraction 双表示（`CartesianMesh`/`UnstructuredMesh`）、SU2 reader + `.vtu` 输出、非正交/偏斜修正 + LSQ 梯度 + 可选 split；斜交梯形 NS 的 OpenFOAM 对照在 NC=8 时 L2 `4.5e-4`（[`docs/numerical.md`](docs/numerical.md)）。Gmsh reader 搁置（SU2-first；重启时共享 `MeshInput` 映射层）。
 - **4.4 Application tests（阶段 A–B）**：cavity Re=100/400/1000（Ghia）、平面 Poiseuille、Stokes 振荡平板、后向台阶 Re=50/100、圆柱 Re=20/40（SU2 → `UnstructuredMesh` → SIMPLE → `.vtu`）；ctest `-L application` 共 8 项。
 
-当前测试基线（计数、按构建模式门控的细节）见 [`AGENTS.md`](AGENTS.md) 的「项目状态」。
+当前测试基线（计数、按构建模式门控的细节）见 [`docs/tests.md`](docs/tests.md) 的「测试基线」。
 
 ### Phase 5（2026-11-01 商定，已交付）
 
@@ -188,6 +188,7 @@ Deferred/rejected：`examples/` per-case 可执行文件、JSON case 配置、�
 - ✅ **cavity 定态 Re 参数化 ROM（稳态 ROM，2026-12-03 完成，门④如实未达）** — `python/examples/cavity_galerkin.py`：POD 基取自一族稳态 FOM 解（共用网格 + npz 缓存，SIMPLE 迭代上限 6000），ν 经 `parameter_mu` 进联合拟合，定态用阻尼牛顿作为降阶稳态右端的零点求出，预测式协议（初值取相邻 sweep Re 态的 log-Re 插值，target 的 FOM 不参与）；128² sweep {100,200,400,800,1600,3200} → target 1000：target 相对 L2 速度误差 **7.75e-3**（可表示性地板 3.76e-3、直接插值相邻 FOM 态 1.65e-2），六条验收门 1/2/3/5/6 通过、门④（≤2×地板）超出 3%；零 C++/绑定/`rom` 包改动，`.vti` + CSV 产物在 `output/cavity_galerkin/`。设计与证据见 [`docs/rom.md`](docs/rom.md) §cavity 定态 Re 参数化 ROM；执行记录：[`.agents/plans/phase6-rom-visualization-cavity-re.md`](.agents/plans/phase6-rom-visualization-cavity-re.md)。
 - ✅ **Re 参数化涡街 ROM 补救（2026-12-14 完成）** — 驱动 `--re-sweep` 流程新增**定常性护栏**（每个 sweep 成员与 target 运行采集后，力系数历史按 6 块对照末块的 Cl 幅值 / Cd 均值 / 周期，偏离超过 `--stationarity-tol`（默认 2%）即非零退出，不进入拟合——检测 + 拒绝，不自动裁剪；数值逻辑在纯 numpy 的 `python/rom/limit_cycle.py`，含 7 个单测）、sweep 流程 `--rank` 默认 32、对照表新增 `amp%` / `period%` / `envelope` 与 `FOM proj.` 行。证据配置改为定常两成员 sweep {100,120} → target 110（coarse、T=250、r=32、r_p=32、M1+M2）：原配置在 Re=80 即被拒（首块幅值 −24.80%）；幅值比 **98.6% / 97.9%**（旧基 75.6%）、包络 **1.000**、周期偏差 +0.09% / +0.36%；err|FOM 尾段 **M1 0.0083**（过原轨迹门③ 0.0174）、**M2 0.0438**（门③的 2.5 倍，来自约化压力解多出的周期偏差所累积的相位）。代价：Re 覆盖自 80–120 收窄到 100–120，r=32 的推进成本 155.4 / 112.9 ms/步；更密锚点、M2 的 `r_p` 敏感性、FOM 快照缓存三项已由补救二批承接（见下条）。复现旧证据须 `--rank 16 --stationarity-tol 0`。机制与证据见 [`docs/rom.md`](docs/rom.md) §Re 参数化 ROM → 补救；执行记录：[`.agents/plans/phase6-re-param-remedy.md`](.agents/plans/phase6-re-param-remedy.md)。
 - ✅ **Re 参数化涡街 ROM 补救二批（2026-12-19 完成）** — 承接补救一批留下的三项未决（[`docs/rom.md`](docs/rom.md) §Re 参数化 ROM → 补救）。**FOM 快照缓存**交付：`python/rom/fom_cache.py`（纯 numpy）+ `--re-sweep` 流程 opt-in 的 `--fom-cache`——缓存文件 = 契约 v1 npz + 力系数历史三键，键 = (Re, grid, dt, T, 快照节拍, 力系数节拍, rho) + `cache_version`，读语义只有命中 / 未命中 / 报错（不静默重算），升版规则钉死"改数值必升版"；保真对照：R2 证据配置冷 / 热启动的过滤后 stdout 均与 R2 日志 41 行逐行相同，实测 R2 配置冷启动 143 min → 热启动 70 min。**`r_p` 敏感性**：`r_p`=64 补救证据配置上 M2 的原轨迹门③（M1 0.0048、M2 0.0100 均 ≤ 0.0174，A1–A3 保持）。**更密锚点**（R2 协议下 Re=90 被护栏拒绝 → 改 T=300、窗口 [150,300]、`r_p`=64；Re=80 纳入后可作成员）：三个 held-out target（95 / 105 / 85）的幅值 / 周期 / 包络门全过，但轨迹门未稳定通过（95 上 M1 未过、105 与 85 上各有一变体未过），**覆盖声明不写**；`r_p`=128 的三条诊断表明它**不是一般性的补救**（只在 95 上把两个变体都带过门），但让 M1 与 M2 彼此吻合——剩余误差为两者共有，指向 r=32 的速度联合基。机制、表格与逐门裁决见 [`docs/rom.md`](docs/rom.md) §Re 参数化 ROM → 补救二批；执行记录：[`.agents/plans/phase6-re-param-tail.md`](.agents/plans/phase6-re-param-tail.md)。
+- **未立项候选**（补救二批登记，2026-12-19）：速度基秩 `r` 的敏感性（`r_p`=128 诊断指向的共同剩余误差）、五成员基在 95 / 105 上的表现、逐成员 end-time、「只推进 M2」的开关——明细见 [`docs/rom.md`](docs/rom.md) §后续批次与已知问题。
 - **条件触发候选**（Phase 6 后续工作，出现稳定跨会话需求时再立项）：**meshgen MCP**（`mesh_su2` 薄封装，条件同上文 Phase 5 登记项）；**ROM 分析 MCP**（`python/rom/` 的 POD/DMD/快照分析工具封装；含长运行的 `generate_snapshots` 类工具须按 `run_case` 的后台运行/审批语义设计；出现稳定跨会话需求时再评估）。
 
 ### Phase 7（2026-12-14 登记，候选）：神经 ROM 与神经算子
@@ -202,7 +203,7 @@ Deferred/rejected：`examples/` per-case 可执行文件、JSON case 配置、�
 
 ## Agent 开发环境（harness）
 
-本仓库的 agent harness 由三个项目级 MCP server 组成：`build-and-test`、`build-and-test-wsl` 与 `openfoam`。三者都运行在 agent 沙箱之外，这是 WSL 与 vcpkg 操作无需逐次提权就能工作的原因。`build-and-test-wsl` 用 WSL 的 `python3` 启动**同一份** `build_and_test_server.py`（`wsl.exe -e bash -lc "exec python3 .agents/mcp/build_and_test_server.py"`），用于在本地复现 Linux 构建路径（如 CI 才会暴露的 `-fPIC` 链接问题）。使用时机、工具参数与比较纪律见 [`AGENTS.md`](AGENTS.md) 的「MCP 服务器」小节。
+本仓库的 agent harness 由三个项目级 MCP server 组成：`build-and-test`、`build-and-test-wsl` 与 `openfoam`。三者都运行在 agent 沙箱之外，这是 WSL 与 vcpkg 操作无需逐次提权就能工作的原因。`build-and-test-wsl` 用 WSL 的 `python3` 启动**同一份** `build_and_test_server.py`（`wsl.exe -e bash -lc "exec python3 .agents/mcp/build_and_test_server.py"`），用于在本地复现 Linux 构建路径（如 CI 才会暴露的 `-fPIC` 链接问题）。使用时机与审批规则见 [`AGENTS.md`](AGENTS.md) 的「构建说明」与「MCP 服务器」小节（工具参数以各工具的 schema 为准），对比纪律见 [`docs/numerical.md`](docs/numerical.md) §对比纪律。
 
 harness 的单一出处分为三层：
 
@@ -303,8 +304,8 @@ build-and-test 的分层与异步路径（`run=unit` 同步、`run=application` 
 - [`docs/core.md`](docs/core.md) — core 模块：基础类型、mesh abstraction 与 field/flux 表示。
 - [`docs/math.md`](docs/math.md) — math 模块：sparse matrix assembly 与 linear solver backends。
 - [`docs/io.md`](docs/io.md) — io 模块：`.su2` 网格输入（`readSu2`）与 VTK `.vti`/`.vtu` 输出。
-- [`docs/numerical.md`](docs/numerical.md) — numerical 模块：算子、SIMPLE/PISO 设计与 OpenFOAM cross-check 结论。
+- [`docs/numerical.md`](docs/numerical.md) — numerical 模块：规则速查、算子、SIMPLE/PISO 设计与 OpenFOAM cross-check 结论。
 - [`docs/python.md`](docs/python.md) — `pyfvm` bindings：机制、API、约定与测试分工。
-- [`docs/tests.md`](docs/tests.md) — 测试层：ctest 三层架构、注册点、分层验证粒度与已知坑。
+- [`docs/tests.md`](docs/tests.md) — 测试层：ctest 三层架构、注册点、分层验证粒度、测试基线与已知坑。
 - [`docs/rom.md`](docs/rom.md) — ROM：快照契约 v1、POD/exact DMD、Galerkin ROM 与压力响应的演进（投影 → M1 压力入基 → M2 约化压力解）、Re 参数化 ROM（涡街瞬态与方腔定态，含补救一批 / 二批）、已验证结论与后续候选。
 - 代码约定与 agent 工作流见 [`AGENTS.md`](AGENTS.md)。

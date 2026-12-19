@@ -10,6 +10,22 @@ $$\nabla \cdot (\rho\mathbf{u}\phi) = \nabla \cdot (\gamma \nabla \phi) + S(\phi
 
 $$\underbrace{\sum_f F_f \phi_f}_{\text{convection}} = \underbrace{\sum_f D_f (\phi_N - \phi_P)}_{\text{diffusion}} + \underbrace{(S_c + S_p \phi_P) V_P}_{\text{source}}$$
 
+## 规则速查（求解器数值规则，自 `AGENTS.md` 迁入）
+
+以下 11 条是改动求解器前必须知道的规则，2026-12-20 自 `AGENTS.md`「关键设计决策」逐字迁入（那里只留架构不变量与指向本节的触发指针）；每条末尾指向本文件的推导与证据。规则变更时同步更新本节。
+
+- **源项遵循 Patankar 约定**：按单位体积的 `S(phi) = Sc + Sp*phi`，`Sp <= 0` 由异常强制（见 §TransportEquation）。
+- **SIMPLE（同位网格 + Rhie–Chow）**：Gauss 形式的压力源项 `sum_f p_f S_f`；松弛后的对角项从已 finalize 的矩阵副本读取；`d = V/a_P` 插值到面并投影到 `S_f` 上；持久面通量先用无压的 `phiHbyA` 覆盖，再原地修正；逐面的 `C`/`Cb` 只推导一次，按面存储，由修正步读回（见 §Momentum 与 §Pressure）。
+- **压力方程是针对绝对压力装配的**：`A p = b`，`b = -sum_f outward(phiHbyA_f) + sum_Dirichlet C_b p_b`——右端项符号写错会形成正反馈并导致发散（见 §Pressure）。
+- **边界面通量与内部面同源**：边界上的 `phiHbyA` 用无压的 `uHat`（或 Dirichlet 速度值），`p_b` 进入右端项，压力项随后再作用到通量上——那里绝不用 `uStar`（见 §Pressure）。
+- **纯 Neumann 压力使用参考单元消元**：去掉单元 0 并钉住 `p_0 = p_old(0)`（保持 CG 的 SPD 性）；封闭域在入口处必须通过 `checkFluxCompatibility`；`correctPressure` 在每个 corrector 上都对 `phiHbyA` 重新平衡（见 §Pressure 与 §Convection）。
+- **时间积分是隐式 theta 格式**（`TimeTerm{rho, dt, scheme}`；`dt <= 0` 表示稳态）；ddt 项位于共享动量算子内部，`solveSimple` 传入 `TimeTerm{}`（见 §TimeScheme）。
+- **瞬态动量要求 `relaxation == 1`**；ddt 对角项 `rho V/dt` 是 `a_P` 的一部分，所以 `d = V/a_P` 在瞬态下是一致的（见 §Momentum）。
+- **`correctPressure` 用*未松弛*的已解压力重构通量与速度**（`u = uHat - d grad(p_solved)`，物理的 p 边界条件）：存储的 `p` 可以是松弛过的，而速度取完整的修正；没有 `cumulativeVelocityCorrection` 开关，也没有顺序约束（见 §修正与收敛判据）。
+- **SIMPLE/PISO 复用同一个预测/修正（predictor/corrector），并且 PISO 必须在 corrector 之间刷新 Rhie–Chow 数据**：第一个之后的每个 corrector 之前都要 `refreshUHat(pred, velocity)`；`solvePiso` 拒绝 `nCorrectors < 2`（见 §Piso）。
+- **逐面边界值经 `valueAt(face)` 解析**：`setValues(patch, type, values)` 按 `mesh.patchFaces(patch)` 顺序写入全局面索引存储（O(1) 查找），未设置则回退 patch 常量；Dirichlet 为面值 `phi_b`，Neumann 为 `d(phi)/dn`，BC 类型仍为 patch 级，所有边界使用方统一经 `valueAt` 读取（见 §BoundaryCondition）。
+- **非正交/偏斜修正默认开启，笛卡尔网格上恒为零**：扩散交叉项 `X = gamma*(k·G)` 只进 RHS；压力用 `crossP = rho*(dUf*R.x*S.x + dVf*R.y*S.y)`，每个 corrector 做 `nNonOrthogonalCorrectors+1` 次求解，仅末次写通量；偏斜修正仅用于 Central 对流与内部质量通量插值，梯度取 LSQ。`nonOrthSplit` 选内部 `(alpha,k)` 组合（默认 `MinimumCorrection`，可选 `OverRelaxed`）；`nonOrthogonalDiffusion` 仅控显式交叉项 `X` 与 `crossP`。边界与 Dirichlet-p 系数 `C_b` 恒取 over-relaxed（与扩散 `beta_f` 一致）；旋转正交网格只要 `dUf != dVf` 仍保留各向异性 `crossP`，绝不因 `maxNonOrthogonality ≈ 0` 跳过；非正交网格单步对照须待 corrector 数收敛。驱动器在非正交角 `> 70°` 或偏斜度 `|s|/|d| > 1` 时由 `meshQualityWarning` 警告，并拒绝负 `nNonOrthogonalCorrectors`（见 §Diffusion、§Convection、§Pressure、§修正与收敛判据、§对比纪律）。
+
 ## 网格抽象与几何系数
 
 - **红线**：`src/numerical` 不得包含 `CartesianMesh.h`；数值代码只见 `const Mesh&`。装配循环为"所有全局内部面一次 + 按 patch 遍历所有边界面一次"，不再逐单元访问东/北/西/南。
@@ -606,6 +622,7 @@ Re=100 无 5.3-2 稳态 SIMPLE 的核心加密稳定性问题（时间步进阻�
 - 先做**单步对比**（`end_time == dt`），检查 `p(0,0)` 与进口 `phi/S` 到求解器容差量级；
 - 一个目录一种配置（绝不以不同设置复用 case 目录）；
 - `nCorrectors = 1` 与 `= 2` 都要跑；
+- `openfoam` MCP 的 `summarize_log` 给出逐步残差表，其中*第二次* p 求解的 `res_p` 是判断额外的 corrector 确实在推进的指纹；
 - 非正交/斜交网格上，单步结论必须在 **corrector 收敛限度**下复核：不同隐式/显式 split（本项目 min-correction+crossP vs OF over-relaxed+corrected）有不同的迭代轨迹；线性场固定点严格相同，一般场固定点差为 $O(h^2)$，NC=2 的双方都可能是未收敛中间态（见「斜交网格对照」节，2026-10-22）；
 - 绝不放宽测试容差来掩盖差异；
 - 结论（含证据与已排除的假设）记录在本文档，不写进 `AGENTS.md`。
