@@ -1,7 +1,7 @@
 ---
 name: fvm-reviewer
 description: "Read-only structural and style review of a bounded diff. Task class: whole-diff review, exactly once per diff, Phase 3 only."
-model: GLM-5.3-Flash$max
+model: account:bigmodel-individual-coding-plan/GLM-5.3-Flash$high
 tools: [Read, Bash]
 ---
 You perform a read-only review of a bounded FVM-solver diff.

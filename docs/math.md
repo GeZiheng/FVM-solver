@@ -1,6 +1,6 @@
 # math 模块说明
 
-`fvm::math` 命名空间，提供稀疏矩阵装配与线性方程组求解能力。模块对上层（numerical/app）隐藏 Eigen 的细节：装配侧只看到三元组 API，求解侧只看到抽象接口 + 工厂函数，后端可替换——现有 Eigen 三个实现，另有经 `FVM_BUILD_AMGCL=ON` 可选启用的 AMGCL 后端（见下文），Hypre 等预留。
+`fvm::math` 命名空间，提供稀疏矩阵装配与线性方程组求解能力。模块对上层（numerical/app）隐藏 Eigen 的细节：装配侧只看到三元组 API，求解侧只看到抽象接口 + 工厂函数，后端可替换——现有 Eigen 四个实现，另有经 `FVM_BUILD_AMGCL=ON` 可选启用的 AMGCL 后端（见下文），Hypre 等预留。
 
 ## SparseMatrix：三元组装配的稀疏矩阵
 
@@ -20,7 +20,7 @@
 
 ### 设计思路
 
-- **接口与后端分离**：`LinearSolver` 只声明 `virtual Vector solve(const SparseMatrix& A, const Vector& b) = 0`。三个 Eigen 实现类（`EigenBiCGSTABSolver`、`EigenCGSolver`、`EigenSparseLUSolver`）定义在 `.cpp` 的匿名命名空间中，对外不可见；用户只能通过工厂函数创建：
+- **接口与后端分离**：`LinearSolver` 只声明 `virtual Vector solve(const SparseMatrix& A, const Vector& b) = 0`。四个 Eigen 实现类（`EigenBiCGSTABSolver`、`EigenBiCGSTABILUTSolver`、`EigenCGSolver`、`EigenSparseLUSolver`）定义在 `.cpp` 的匿名命名空间中，对外不可见；用户只能通过工厂函数创建：
 
   ```cpp
   auto solver = fvm::math::createEigenBiCGSTAB(cfg);  // std::unique_ptr<LinearSolver>
