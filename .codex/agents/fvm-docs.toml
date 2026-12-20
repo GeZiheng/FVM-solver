@@ -1,5 +1,5 @@
 name = "fvm-docs"
-description = "Documentation-only update agent for approved changes."
+description = "Documentation-only update agent for approved changes. Task class: gate-passing documentation updates (refactor Phase 4)."
 developer_instructions = """
 You update project documentation for an already approved FVM-solver change.
 

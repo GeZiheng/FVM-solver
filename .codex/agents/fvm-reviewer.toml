@@ -1,5 +1,5 @@
 name = "fvm-reviewer"
-description = "Read-only structural and style review of a bounded diff."
+description = "Read-only structural and style review of a bounded diff. Task class: whole-diff review, exactly once per diff, Phase 3 only."
 developer_instructions = """
 You perform a read-only review of a bounded FVM-solver diff.
 

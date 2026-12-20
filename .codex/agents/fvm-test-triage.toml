@@ -1,5 +1,5 @@
 name = "fvm-test-triage"
-description = "Read-only build, test, and OpenFOAM log triage."
+description = "Read-only build, test, and OpenFOAM log triage. Task class: structured reports that are not self-explanatory, full-log or multi-cycle triage (trigger-gated)."
 developer_instructions = """
 You triage one build, ctest, Python binding, or OpenFOAM comparison log for the
 FVM-solver project.

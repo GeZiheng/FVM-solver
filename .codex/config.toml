@@ -17,15 +17,17 @@
 # servers with the project as cwd), so this file is portable across machines as
 # long as `python` is on PATH.
 
-# Parent/main-agent model for this repository.  The ZAI provider and its
-# credentials stay in the user-level ~/.codex/config.toml because project
-# config may not change provider credentials or provider definitions.
+# Parent/main-agent model is not pinned here: it follows the user-level
+# ~/.codex/config.toml default (model, ZAI provider and its credentials),
+# because project config may not change provider credentials or provider
+# definitions and the model choice is a personal default, not a project
+# convention.  Only the reasoning effort is set project-wide.
 #
 # Project-scoped custom subagents live in .codex/agents/*.toml and explicitly
-# select glm-5.3-flash for low-cost delegation.  The flash model catalog has
-# no selectable reasoning-effort levels, so those agent files intentionally
-# leave model_reasoning_effort unset.
-model = "glm-5.3"
+# select glm-5.3-flash for low-cost delegation.  Those agent files
+# intentionally leave model_reasoning_effort unset (project decision; see the
+# sub-agent policy in AGENTS.md).  Pinning a level requires a fresh-session
+# probe first, never an assumption.
 model_reasoning_effort = "high"
 
 # build_and_test is auto-approved: its writes stay inside the repository
