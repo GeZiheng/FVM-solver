@@ -17,6 +17,13 @@ __pycache__/
 *.vti
 *.vtu
 
+# ROM snapshot datasets written by the *_rom.py drivers
+*.npz
+
+# curve tables and run logs of the ROM drivers under python/examples/output/
+python/examples/output/**/*.csv
+python/examples/output/**/*.log
+
 # agent notes and plans
 .agents/notes/
 .agents/plans/

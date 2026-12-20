@@ -1,136 +1,157 @@
 # AGENTS.md
 
-## Project State
+## 项目状态
 
-- **Status** (2026-11-10):
-  - **Delivered**: phases 1–4.2, 4.3a–c, application phases A–B, **Phase 5 complete** — 5.1 (per-face Dirichlet in `BoundaryField`), 5.2 (AMGCL backend, `FVM_BUILD_AMGCL=ON`), 5.3-1 (cavity Re=3200 @ 256x256 vs Ghia + driver-level solver dispatch), 5.3-2 (cylinder Re=20/40 rectangular domain, O-4 multiblock generator replacing `polar_ogrid`), 5.3-3 (BFS Re=389 parabolic inlet, Armaly-convention `mu=2/389`), 5.3-5 (Taylor-Green exact-BC transient, spatial 2nd order at fixed dt), 5.3-6 (Re=100 vortex shedding, St/Cd_mean/Cl_amp vs literature), plus the early-landed 5.3-4 skewed-channel case.
-  - **Tests green**: 118 C++ cases (115 + 3 AMGCL in the ON build), `pyfvm_tests` (34; AMGCL subsets build-mode-gated), application layer 13 entries (`cavity_re3200`, `backward_step_re389`, `taylor_green`, `vortex_shedding` sit outside `application_default`).
-  - **Application phase A**: cavity Re=100/400/1000/3200 vs Ghia (Central; Re=3200 at 256x256 with a loosened 2e-5 outer tolerance; Upwind numerical diffusion is the key Re=400 limiter), planar Poiseuille, Stokes oscillating plate.
-  - **Application phase B + 5.3**: backward-facing step (Re=50/100 uniform-inlet legacy + Re=389 parabolic Armaly-convention), cylinder steady (5.3-2 rectangular O-4 mesh; Cd ~4% above Fornberg/D&C anchors from the finite-domain far-field; **Re=20 core-refinement stability frontier** — fine grid refines outer blocks only — evidence and excluded hypotheses in `docs/numerical.md`) and shedding (5.3-6, transient PISO has no such frontier at Re=100), Taylor-Green exact-BC transient (BC at t^{n+1}; spatial order at fixed dt, temporal non-monotone — dt²/h-like mixed term, open mechanism) — all via the shared `mesh_su2` helper / `CartesianMesh` → SIMPLE/PISO → `.vtu`/`.vti`.
-  - **OpenFOAM oblique-trapezoidal cross-check**: L2 4.5e-4 at NC=8 (NC=2 gap = corrector lag; residual split dependence O(h²)) — `docs/numerical.md`.
-- **Capabilities & layout**: see `README.md`. No C++ demo executable.
-- **Solver structure**: reusable `predictMomentum` / `correctPressure` primitives (`Momentum`/`Pressure`); `Simple`/`Piso` are thin drivers — extend the primitives, not the loops.
-- **PISO**: working (`tests/test_piso.cpp`); invariants and cross-check evidence: **Key Design Decisions** + `docs/numerical.md` (via the `openfoam` MCP server).
+这是台账，不是变更日志：每项一行，证据放在 `docs/` 与各计划的变更记录里。一个方案交付时在文末**「进度台账」**加一行；结果、经验与裁决写进文档。
 
-## Skills (`.agents/skills/`, shared by Codex, OpenCode and ZCode)
+- **已交付**：Phase 1–4.2 与 4.3a–c；application 阶段 A–B；Phase 5（5.1–5.3，含与 OpenFOAM-14 对照过的验证算例）；Phase 6 各批次（逐批交付日期与证据见文末**「进度台账」**）；Phase 7 尚无交付。明细见 `README.md` §路线图，证据见 `docs/numerical.md`、`docs/python.md`、`docs/rom.md`。
+- **Phase 6 之外的未决事项**：Re=20 圆柱核心加密的稳定性边界；Taylor–Green 时间阶在固定 dt 下不单调（机制未定）——`docs/numerical.md`。
+- **测试**：基线计数与按构建模式门控的细节（手工维护）见 `docs/tests.md` §测试基线。
+- **能力与目录布局**：见 `README.md`。没有 C++ 演示可执行文件。
+- **求解器结构**：可复用的 `predictMomentum` / `correctPressure` 原语（`Momentum`/`Pressure`）；`Simple`/`Piso` 是薄驱动层——扩展原语，不要扩展循环。
+- **PISO**：可用（`tests/test_piso.cpp`）；不变量见 `docs/numerical.md` §规则速查，与 OpenFOAM 的对照证据见该文档 §与 OpenFOAM 实现的对比（经 `openfoam` MCP server）。
 
-All three agents load the project skills from `.agents/skills` (Codex: project skill root; OpenCode: `skills.paths` in `opencode.json`; ZCode: native `.agents/skills` scan). Use them:
+## 技能（`.agents/skills/`，五个 harness 共用）
 
-- **`refactor-code`** — every planned change to this project's code goes through its four phases (plan → edit → review → docs). Phase 1 must present a plan and wait for the user's confirmation before any code is touched.
+五个 harness 共用这些技能（各 harness 的加载入口见 `README.md`「Agent 开发环境（harness）」的文件图）。请使用这些技能：
 
-There is no OpenFOAM skill: cross-check mechanics live in the `openfoam` MCP server, conclusions in `docs/numerical.md`.
+- **`refactor-code`**——对本项目代码的每一项有计划的改动都走它的四个阶段（制定方案 → 修改代码 → 代码审查 → 更新文档）。阶段 1 必须先给出方案并等到用户确认，之后才能动任何代码。
 
-## Subagent Policy (Codex & ZCode)
+没有 OpenFOAM 技能：对照的操作机制在 `openfoam` MCP server 里，结论在 `docs/numerical.md` 里。
 
-This section is the single source of truth for delegation (routing table, gates, read-only triggers, session shape, parent-owned work). Codex parents run `glm-5.3` (`.codex/config.toml`) with the `glm-5.3-flash` agents in `.codex/agents/`; ZCode runs the same policy through the `.zcode/agents/*.md` twins (model pinned in the frontmatter with an account-agnostic bare id `GLM-5.3-Flash$max`, which resolves against whatever account the session runs under; the three read-only twins carry a hard `tools: [Read, Bash]` whitelist that hides all MCP and write tools). The flash agents execute work that **passes the delegation gates** or **meets the read-only triggers**; everything else is parent-direct. Runtime behaviour lives in the agent files; the `refactor-code` skill only maps workflow phases to agents, never restating policy or gate numbers.
+## 子 agent 策略
 
-| Task class | Default agent | Mode |
+本节是委派的唯一出处（路由表、代码编辑默认与父直接例外、文档门槛、只读触发条件、持久会话模式、父 agent 保留职责、模型钉定规则）。同样这五份简报运行在 Codex（`.codex/agents/*.toml`）、ZCode（`.zcode/agents/*.md`）、Claude Code（`.claude/agents/*.md`）与 Antigravity（`.agents/plugins/fvm-harness/agents/*.md`）上——模型钉定与工具限制各自在定义文件里，绝不在这里复述。
+
+**委派是默认做法**（用户决定，2026-11-29）：阶段 2 代码编辑交给 `fvm-implementer`，阶段 3 审查交给 `fvm-reviewer`，父 agent 自己改代码要在方案里记一行理由；文档更新要过文档门槛，只读 agent 须满足触发条件。`refactor-code` 只把工作流阶段映射到 agent，绝不复述策略。
+
+**模型钉定——只验证，不臆测。** ZCode（`providerId/modelId$level`）与 Claude Code（完整模型 id + `effort: high`）的 `model:` 必须写完全限定 id，绝不用裸别名或 `inherit`（无法解析的值会静默回退到会话模型）；Codex 的 toml 不设 effort；Antigravity 定义文件不写第三方模型字段，调用 `invoke_subagent` 时通过 `Model="flash"` 指定轻量模型。账号、钉定或档位变更后，须在全新会话做一次无工具探针并在对应日志/数据库核实实际生效模型（ZCode 的 `db.sqlite`/`-wal` 查法见 `README.md` §Agent 开发环境（harness）；记录见 `.agents/notes/zcode-model-pin.md`）。
+
+| 任务类别 | 默认 agent | 模式 |
 | --- | --- | --- |
-| Gate-passing code-edit groups under an approved plan (refactor Phase 2) | `fvm-implementer` | serialized, disjoint write scopes |
-| Structural/style review of the whole diff (Phase 3 only) | `fvm-reviewer` | may run in parallel |
-| Gate-passing documentation updates (Phase 4) | `fvm-docs` | serialized |
-| Build / ctest / binding / OpenFOAM log triage (trigger-gated) | `fvm-test-triage` | may run in parallel |
-| Read-only fact-finding answering one specific question (trigger-gated) | `fvm-explorer` | may run in parallel |
+| 已确认方案下的代码编辑步骤组（refactor 阶段 2）——默认执行者 | `fvm-implementer` | 串行，写入范围互不重叠 |
+| 整个 diff 的结构/风格审查（仅阶段 3）——默认审查者 | `fvm-reviewer` | 可并行 |
+| 过文档门槛的文档更新（阶段 4） | `fvm-docs` | 串行 |
+| 构建 / ctest / 绑定 / OpenFOAM 日志排查（按触发条件启动） | `fvm-test-triage` | 可并行 |
+| 回答单一具体问题的只读事实查证（按触发条件启动） | `fvm-explorer` | 可并行 |
 
-**Delegation gates** — one round trip costs a measured floor of ~40 s and ~1k parent-side coordination tokens (`.agents/notes/fvm-implementer-benchmark.md`); the gates keep that off small work. The Phase 1 plan labels every step group's executor (parent / `fvm-implementer`) against:
+**代码编辑默认与父直接例外**——阶段 2 的每个步骤组都由 `fvm-implementer` 执行；阶段 1 的方案标出每组的执行者，并为父 agent 自己执行的任一组记一行理由。Antigravity **Orchestrator** 模式下，`exit_plan_mode` 已将阶段 2 交给执行模型（Hydrogen），故由执行模型直接改代码，不再套派 `fvm-implementer`（非 Orchestrator 会话或大规模并行分片仍派 `fvm-implementer`；`fvm-explorer`/`fvm-reviewer`/`fvm-test-triage`/`fvm-docs` 照常按上下文/工具隔离需求委派）。父 agent 自己改代码只限于：**琐碎的机械改动**（不含设计内容且只改几行：一行 ctest 注册、一次重命名、一处 docstring 修正）、重试之后仍然**派生失败**（失败与回退记入方案）、或针对该组的**用户指示**。下面三条规则让这个默认做法保持安全：
 
-- **Size** (initial values; re-tune only with new benchmark data): >= 3 files touched, or >= 2 files with >= 100 changed lines, or one pattern at >= 3 call sites (porter class — the brief carries a worked before/after example).
-- **Design**: formulas, sign/index conventions, boundary handling, and every call site are fixed by the plan; an uncovered detail is a stop-and-report question, not a child decision, and a paste-ready brief is pasted by the parent instead of delegated.
-- **Value**: delegation buys parallelism or parent-context relief, not latency — if the parent would only idle-wait on the child, it executes directly.
+- **设计留在父 agent**：公式、符号/下标约定、边界处理以及每一个调用点都由方案定死、由简报携带；方案没覆盖到的细节是一个 stop-and-report 问题，而不是由子 agent 决定。简报携带设计，不携带最终代码——代码由子 agent 来写。
+- **发现的问题交回子 agent**：父 agent 门禁审查发现的缺陷、对 stop-and-report 问题的答复，都排队发回同一个 `fvm-implementer` 会话；只有在琐碎改动规则下，父 agent 才自己打补丁。
+- **延迟是已接受的成本**：一次往返有实测的下限——约 40 s，外加父 agent 侧约 1k token 的协调开销；十月的基准测试（`.agents/notes/fvm-implementer-benchmark.md`）也发现小改动上父 agent 直接做更快；用户仍然选择子 agent 执行，为的是执行跑在 flash 模型上、父 agent 的上下文留给设计与审查。不要拿这个基准测试来重新讨论这件事。
 
-The parent may cross a gate either way with a one-line justification; `fvm-docs` passes the same gates. The gates measure edits — read-only agents use the triggers below (normal in-policy delegations, never gate overrides).
+**文档门槛**——改动触及 >= 3 个文件、或 >= 2 个文件且 >= 100 行变更、或把同一模式应用到 >= 3 个调用点时，由 `fvm-docs` 执行阶段 4；否则父 agent 直接做并记一行理由。只读 agent 按下面触发条件派发，不算越过门槛。
 
-**Read-only triggers** — `fvm-explorer`: >= 2 independent read-only questions fan out while the parent advances the critical path (Phase 1 planning is the natural slot), or a whole-file / cross-module / multi-doc sweep (> ~150 lines) where only the distilled conclusion matters; blocking questions are parent-direct, solver-sensitive numerical-design reading is first-hand (headers, signatures, narrow windows). `fvm-test-triage`: the structured report (`first_error` / `tail` / `summarize_log`) is not self-explanatory and full-log or multi-cycle triage would flood parent context, triage parallels parent work, or the Phase-2 fuse rule routes a stalled group there; a single obvious failure read straight from the report is parent-direct. Each dispatch must outweigh the fixed overhead; when in doubt, parent-direct.
+**只读触发条件**——`fvm-explorer`：>= 2 个独立只读问题并行铺开（阶段 1 制定方案），或全文件/跨模块/多文档扫读（> ~150 行）只取提炼结论；阻塞问题或求解器敏感设计阅读由父 agent 直接读第一手（头文件、签名、窄行窗）。`fvm-test-triage`：结构化报告（`first_error`/`tail`/`summarize_log`）不够直接、完整日志或多轮排查会淹没上下文、或阶段 2 熔断交办；单一明显失败由父 agent 直接处理。每次只读派发须收益大于开销，拿不准时父 agent 直接做（代码编辑默认方向相反）。
 
-**Session shape** — one approved plan, one persistent `fvm-implementer` session: spawn once with the step-group overview plus the first brief, feed later groups as queued messages, review each group's diff (`git diff --stat`, then the touched hunks) before the next, close when the plan is done — never respawn per group. Give flash sub-agents fresh context and a self-contained brief, never `fork_context` (it inherits the parent model and whole context); close every sub-agent once done (completed agents keep occupying a concurrency slot).
+**持久会话模式**——一个已确认方案对应一个持久 `fvm-implementer` 会话：仅派生一次（概览 + 第一份简报），后续组发排队消息，下一组前审查前组 diff（先 `git diff --stat` 再看 hunk），完成后关闭。给 flash 子 agent 全新上下文与自包含简报，绝不用 `fork_context`；做完即关闭，不占并发名额。
 
-**Reviewer rule** — `fvm-reviewer` is the ungated exception: exactly once per diff, on the whole diff, Phase 3 only. Phase-2 gate reviews are the parent's own quick pass; a stalled group goes to the fuse rule (triage it yourself or via `fvm-test-triage`), never to a mid-Phase-2 reviewer.
+**审查者规则**——`fvm-reviewer` 不受门槛约束：每个 diff 审一次整 diff，仅在阶段 3。provider/配额派生失败重置后重试并记入方案；仅在用户说不必等时由父 agent 替代。阶段 2 门禁审查由父 agent 快速一过；卡住的步骤组走熔断规则，绝不交阶段 2 中途审查者。
 
-**Briefs & reports** — briefs carry scope files, interface/invariants, the call-site list, the validation instruction, and the trivial details the child may decide. Reports: <= 150 words (changed files, validation status, deviations, risks); long material goes to `.agents/notes/<topic>.md`, the report returns summary plus path. Batching trial: up to 3 disjoint porter-class groups per message, one combined report; otherwise one brief per gate review.
+**简报与报告**——简报携带范围文件、接口/不变量、调用点清单、验证指令及可由子 agent 决定的琐碎细节。报告 <= 150 字（改动文件、验证状态、偏离、风险）；长材料写 `.agents/notes/<topic>.md` 并返回摘要加路径。批量试验：每条消息最多 3 个互不重叠的 porter 类组、一份合并报告；否则每次门禁审查对应一份简报。
 
-**Parent-owned work** — requirements analysis, decomposition, architecture, numerical design decisions, conflict resolution, final integration, and final review of solver-sensitive code (SIMPLE/PISO, pressure correction, Rhie–Chow, flux reconstruction, boundary flux logic); delegable only with a design-complete brief. A flash child escalates ambiguity, repeated test failures, numerical-risk findings, or cross-module changes instead of deciding them; parallel children never edit overlapping files.
+**父 agent 保留职责**——需求分析、分解、架构、数值设计、冲突解决、最终集成，以及求解器敏感代码（SIMPLE/PISO、压力修正、Rhie–Chow、通量重构、边界通量逻辑）的终审；仅在简报携带完整设计时委派。flash 子 agent 遇歧义、反复失败、数值风险或跨模块改动时上报，并行子 agent 绝不编辑重叠文件。
 
-**Measured non-levers** (do not re-litigate without new data): reasoning-effort overrides (A/B: 40 s vs 41 s), respawning the implementer per group, removing stop-and-report.
+**已实测的无效手段**（无新数据勿重议）：推理强度覆盖（A/B：40 s 对 41 s）、逐组重派生 implementer、去掉 stop-and-report。
 
-### Token discipline (the parent context is the scarce resource)
+### Token 纪律（父 agent 上下文是稀缺资源）
 
-- Run one refactor phase per parent session; state handed across phases or across agent sessions goes through `AGENTS.md` / `docs/`, never through conversation history.
-- Prefer an `fvm-explorer` distillation over the parent reading whole files; when the parent must read, read headers, signatures or narrow line windows, and run `git diff --stat` before any full diff.
-- `build_and_test` reports success compactly by default (`quiet=true`); pass `quiet=false` only when triaging a failure needs the full transcript.
+- 每个父 agent 会话只跑一个 refactor 阶段；跨阶段或跨 agent 会话传递的状态走 `AGENTS.md` / `docs/`，绝不靠对话历史。
+- 宁要 `fvm-explorer` 的提炼，不要父 agent 自己读整个文件；父 agent 必须读的时候，读头文件、签名或窄行窗，并在看任何完整 diff 之前先跑 `git diff --stat`。
+- `build_and_test` 默认以紧凑形式报告成功（`quiet=true`）；只有在排查失败需要完整 transcript 时才传 `quiet=false`。
 
-## Architecture
+## 命名约定
 
-- The code is organized into `core`, `math`, `io`, and `numerical` modules, with optional `pyfvm` bindings and `doctest` coverage in `tests/`.
-- The numerical stack is mesh-generic; `Momentum`/`Pressure` are reusable primitives and `Simple`/`Piso` are thin drivers.
-- The strict inter-module dependency rule is kept in **Naming Conventions** below.
+- **严格的子命名空间**：`fvm::core`、`fvm::math`、`fvm::io`、`fvm::numerical`；每个模块有自己的 `include/` + `src/`。
+- 跨模块依赖用 `using` 声明来保持简洁（例如 `math` 使用 `fvm::core::Scalar`）。要声明在**模块自己的命名空间内部**，绝不在全局作用域：全局作用域的 `using` 会把别名注入每个包含该头文件的翻译单元，掩盖缺失的 include（每个头文件必须列出它实际用到的别名），并与 Eigen/pybind11 内部实现冲突（实测：269 个 MSVC C4459 警告）。using 声明只导入一个名字——它不会把另一个命名空间嵌套进来。
+- **依赖规则**：`core` → 无；`math` → core（+ Eigen）；`io` → core；`numerical` → core + math。在 `numerical` 内部：`Momentum` → Diffusion/Convection/GridOperators/TransportEquation/TimeScheme；`Pressure` → Momentum/GridOperators；`Simple`/`Piso` → Momentum/Pressure/Convection（它们持有线性求解器）。不要引入环。
+- **源文件保持纯 ASCII**（MSVC C4819）；文档用中文，代码注释用英文。
+- **提交信息用英文**，conventional-commit 风格（`feat:` / `fix:` / `docs:` / `refactor:` / `test:` / `chore:`，可加 `(scope)`）；祈使语气的主题行，句末不加句号。
 
-Full directory layout: see README.md (Project Structure).
+## 构建说明
 
-## Naming Conventions
+面向使用者的前置条件和标准的手工 CMake/CTest 命令在 README.md 的「构建与测试」节；只有在 MCP 工具不可用时才用它们。
 
-- **Strict sub-namespaces**: `fvm::core`, `fvm::math`, `fvm::io`, `fvm::numerical`; each module has its own `include/` + `src/`.
-- Cross-module dependencies use `using` declarations for brevity (e.g. `math` uses `fvm::core::Scalar`). Declare them **inside the module's own namespace**, never at global scope: a global-scope `using` injects the alias into every translation unit that includes the header, hides missing includes (each header must list the aliases it actually uses), and collides with Eigen/pybind11 internals (measured: 269 MSVC C4459 warnings). A using-declaration imports one name only — it does not nest the other namespace.
-- **Dependency rule**: `core` → nothing; `math` → core (+ Eigen); `io` → core; `numerical` → core + math. Inside `numerical`: `Momentum` → Diffusion/Convection/GridOperators/TransportEquation/TimeScheme; `Pressure` → Momentum/GridOperators; `Simple`/`Piso` → Momentum/Pressure/Convection (they own the linear solvers). Do not introduce cycles.
-- **Source files stay pure ASCII** (MSVC C4819); docs are Chinese, code comments English.
-- **Commit messages are English**, conventional-commit style (`feat:` / `fix:` / `docs:` / `refactor:` / `test:` / `chore:`, optional `(scope)`); imperative subject line, no trailing period.
+**agent 注意：**使用 `build-and-test` MCP 工具，不要在 shell 里直接调用 `cmake`/`ctest`/`ninja`——它在 agent 沙箱**之外**运行（vcpkg 要写 `$VCPKG_ROOT`）。
 
-## Build Instructions
+选项与默认值以工具 schema 为准。要点：`run` 取 none / unit / application / all——`unit` = ctest `-LE application`，快；`application` 默认只跑 `application_default` 子集（`full=true` 跑整层），需要 `python=true`；`none`/`unit` 同步执行，`application`/`all` 后台执行、用 `test_status` 轮询。`python=true` 把绑定构建到单独的 `build/<config>-agent-py` 目录，那里的 ctest 也运行 `pyfvm_tests`。
 
-Human-facing prerequisites and the canonical manual CMake/CTest commands are in README.md (Build & Test); use them only when the MCP tool is unavailable.
+在改代码的工作流里使用默认值，除非该步骤另有说明（refactor 阶段 2 的分组验证是例外；那种粒度由 `refactor-code` 技能负责）；用户直接要求构建/测试时，先确认选项。Python 算例脚本不需要逃出沙箱。
 
-**IMPORTANT for agents:** use the `build-and-test` MCP tool instead of shelling out to `cmake`/`ctest`/`ninja` — it runs **outside** the agent sandbox (vcpkg writes under `$VCPKG_ROOT`). Options: `config` Release/Debug, `target` all/fvm_tests/pyfvm, `run` none/unit/application/all (`unit` = ctest `-LE application`, fast; `application` = ctest `-L application`, requires `python=true`; the old `tests` value aliases `all`), `python` true/false, `quiet` true/false, `wait` true/false, `cmake_args`（可选字符串，仅 `-D<NAME>=<VALUE>` token，追加到 configure；ON 模式验证用，例如 `-DFVM_BUILD_AMGCL=ON`） (defaults: Release, all, unit, false, true, inferred — synchronous for `none`/`unit`, background for `application`/`all`). `python=true` builds the bindings into the separate `build/<config>-agent-py` directory; ctest there also runs `pyfvm_tests`. In a code-modification workflow use the defaults unless the step says otherwise (refactor Phase 2's grouped validation is the exception; the `refactor-code` skill owns that granularity); confirm options first when the user asks for a build/test directly. Python case scripts need no sandbox escape.
+**ZCode 的 ~30 s 调用超时不是失败**：同步运行照常跑完，到 `build/<config>-agent[-py]/build_and_test.log` 读 ctest 汇总行；机制见 `README.md`「Agent 开发环境（harness）」。
 
-## MCP Servers
+## MCP 服务器
 
-Two project-scoped stdio JSON-RPC servers (plain-stdlib Python): `build-and-test` and `openfoam`, registered in `.codex/config.toml` / `opencode.json` / `.zcode/config.json` and running **outside** the agent sandbox — that is what makes WSL and vcpkg access work. Prefer them; manual fallback commands: README.md (Build & Test). Harness internals (file map, env vars, verification rules): README.md, "Agent 开发环境（harness）".
+项目级 stdio JSON-RPC server（纯标准库 Python）`build-and-test`、`build-and-test-wsl` 与 `openfoam`，运行在沙箱**之外**，优先使用；各 harness 的注册位置与内部细节见 `README.md`「Agent 开发环境（harness）」。
 
-### build-and-test (`.agents/mcp/build_and_test_server.py`)
+### build-and-test（`.agents/mcp/build_and_test_server.py`）
 
-Two tools, `build_and_test(...)` and `test_status()`: configure + build + layered ctest — always use them instead of `cmake`/`ctest`/`ninja` (the OpenCode bash permission block denies those anyway). `run=application/all` exceed the client's ~300s tool-call timeout and therefore default to a background ctest (`wait=false`): the call returns `stage=test-async` immediately, then poll `test_status` until `finished` / `timeout` / `stale`; terminal payloads match the synchronous path, runs older than 3600s are killed (process tree included), and `stale` means the server lost its handle mid-run — rerun the tests. `run=application` defaults to the `application_default` subset label (5 entries, membership set in `CMakeLists.txt`, mirrors the CI default); pass `full=true` for the whole layer, or a `tests` regex for `ctest -R` (substring matching — anchor with `$`; empty matches fail via `--no-tests=error`); `full` and `tests` are mutually exclusive. Options and defaults: **Build Instructions** above; `quiet=true` keeps success compact, failures return `first_error` / `tail` / `log_path` (full transcript in `build_and_test.log`). It deliberately runs no arbitrary scripts — binding regression lives in `pyfvm_tests`. The ZCode registration sets `FVM_MCP_SYNC_ONLY=1` (`.zcode/config.json`): that harness wedges the detached background grandchildren at interpreter startup, so every run executes synchronously there — `test_status` is unused, a long run blocks the single-threaded server until it finishes, and when the client's tool call times out (~30 s) the server still completes and the result is read from `build_and_test.log`; sync application runs use `FVM_MCP_SYNC_RUN_TIMEOUT` (default 14400 s) instead of the 1800 s unit cap.
+`build_and_test(...)` 与 `test_status()` 负责配置、构建并运行分层 ctest（参数见上文**「构建说明」**）；绑定回归放 `pyfvm_tests`，不运行任意脚本。**WSL 孪生实例** `build-and-test-wsl` 用 WSL `python3` 运行同一脚本，在本地复现 Linux 构建（如 `-fPIC`）；前提清单见 README，缺项属于 stop-and-report，不要自行安装。
 
-**WSL twin**: `build-and-test-wsl` runs the same script with the WSL `python3` (`wsl.exe -e bash -lc "exec python3 .agents/mcp/build_and_test_server.py"`) to reproduce the Linux build path locally (e.g. `-fPIC` link issues) before CI. Same two tools and auto-approval; build dirs are suffixed `-wsl` (or live under `FVM_BUILD_ROOT` for ext4 speed), async markers carry a `host` field so the two instances never reap each other's stale runs. Prerequisites inside the default distro: `python3`, `cmake`, `ninja`, a C++ toolchain and Linux vcpkg (env `VCPKG_ROOT`, exported in `~/.profile` — `bash -lc` never sees interactive-only `.bashrc` exports); missing pieces are a stop-and-report condition, not something to install autonomously.
+### openfoam（`.agents/mcp/openfoam_server.py`）
 
-### openfoam (`.agents/mcp/openfoam_server.py`)
+OpenFOAM-14 参考校验的唯一入口（结构化 JSON；参数见各工具的 schema）。除工具 schema 之外，还有两点经验：
 
-The single entry point for OpenFOAM-14 reference checks (structured JSON; parameters live in the tool schemas). "When to use which":
+- `run_case`——新建带时间戳的 case 目录，在后台启动 `foamRun`；该运行只在 MCP server 进程存活期间存在——运行途中绝不要重启 agent 会话。
+- `extract_fields`——仅支持 ascii case；`writeFormat binary` 会被拒绝。
 
-- `run_case` — fresh timestamped case dir, starts `foamRun` in the background; the run lives only as long as the MCP server process — never restart the agent session mid-run.
-- `run_status` — poll until terminal (`finished` / `failed` / `stale`; `stale` = launcher died, rerun the case).
-- `summarize_log` — per-step residual table; `res_p` of the *second* p solve is the fingerprint that the extra corrector is really advancing.
-- `extract_fields` — map a time directory onto this project's layout (ascii cases only; `writeFormat binary` rejected); `nx`/`ny` must equal the mesh's own `nCells`.
-- `find_source` / `read_source` — grep/read the OF-14 tree (incompressible pressure correction: `applications/modules/incompressibleFluid/correctPressure.C`).
-- `list_cases` — existing case directories under the root.
+对比纪律以 `docs/numerical.md` §对比纪律 为准（先单步、`nCorrectors = 1` 与 `= 2` 都要跑、绝不放宽容差等）。
 
-Comparison discipline (full protocol: `docs/numerical.md` §对比纪律): fix the contract first; **single step** first (`end_time == dt`, `p(0,0)` + inlet `phi/S` to solver tolerance); one configuration per directory; `nCorrectors = 1` and `= 2`; never loosen tolerances.
+只有 `run_case` 需要用户审批——调用前先征得用户同意；`build_and_test` 与只读 `openfoam` 工具免审批。绝不修改 OpenFOAM 源码树或已有 case 目录；各 harness 的强制手段见 `README.md`。
 
-Only `run_case` requires approval; `build_and_test` is auto-approved; the read-only `openfoam` tools are auto-approved. ZCode has no per-tool approval mechanism — its sessions honor the same contract behaviorally: ask the user before `run_case`, and rely on the Build Instructions rule above (never shell out to cmake/ctest/ninja) instead of OpenCode's shell-deny permissions. Hardening and side effects: README "Agent 开发环境（harness）". Helper scripts (`.agents/mcp/openfoam/`) are the human fallback. Never modify the OpenFOAM source tree or an existing case directory.
+## 关键设计决策
 
-## Key Design Decisions
+只记架构不变量与指针；推导与证据：`docs/<module>.md`。随设计变更保持同步。
 
-Rules only; derivations and evidence: `docs/<module>.md` (mainly `docs/numerical.md`). Keep in sync with design changes.
+- **求解器数值规则的速查在 `docs/numerical.md` §规则速查**（11 条）；线性求解器与容差规则在 `docs/math.md`，SU2 输入合约为 `docs/io.md`。改动 `Momentum` / `Pressure` / `Simple` / `Piso` / `Convection` / `BoundaryCondition` / 线性求解器之前先读对应规则；规则变更时同步更新速查。
+- **LinearSolver 是抽象的**：只经工厂创建（eigen 四家；`FVM_BUILD_AMGCL=ON` 后另有 AMGCL 两家），`makeLinearSolver(cfg)` 按 `backend` × `method` 分派；`Simple`/`Piso` 持独立的 `solverConfig`（动量）与 `pressureSolverConfig`（压力），压力不继承动量容差；Hypre 仍只停留在子类 + 工厂练习。**SparseMatrix 封装 Eigen**，只暴露 `insert`、`finalize`、`native`（`docs/math.md`）。
+- **网格抽象是 face-first 的**：`fvm::core::Mesh` 暴露统一的内部面/边界面 id 与 patch 拓扑；`CartesianMesh` 与 `UnstructuredMesh` 实现它；单元保持 cell-centered。数值代码只看得到 `const Mesh&`——`src/numerical` 不得包含 `CartesianMesh.h`——而 `CartesianMesh` 保留它的结构化便捷层（`docs/core.md`）。
+- **网格/通量约定是相对 owner 定义的**：`S` 从 owner 指向外侧；内部面上 `phi > 0` 表示 owner→neighbour，边界上的 `phi` 取 owner 向外的方向；patch 顺序保持为 east/north/west/south（0/1/2/3）（`docs/core.md`；VTK 输出格式见 `docs/io.md`）。
+- **双表示回归纪律**：`makeStructuredMesh` + `tests/test_mesh_dual.cpp` 锁定几何、算子、耦合动量装配以及端到端 SIMPLE 的等价性（`docs/numerical.md` §4.3a）。
+- **装配是累加的**：`assembleDiffusion`/`assembleConvection` 向 `(A, b)` 累加而不清零；`assembleTransport` 负责完整装配，返回一个未 finalize 的 `EquationSystem`（`docs/numerical.md`）。
+- **通量是一等公民**（OpenFOAM 的 `phi`）：装配器接收 `FaceFluxField`，绝不接收速度场；用 `interpolateCellVelocityFlux` 或 `computeMassFlux` 构造它（`docs/core.md`）。
 
-- **LinearSolver is abstract** (`createEigenBiCGSTAB` / `createEigenCG` / `createEigenSparseLU` / `createEigenBiCGSTABILUT`); `makeLinearSolver(cfg)` dispatches on the orthogonal `backend` × `method` pair (method also has the eigen-only `"bicgstab_ilut"`; unknown pairs throw `invalid_argument`, the amgcl family on an OFF build throws `runtime_error` before the method check). Consumers: the pyfvm single-system entries and, since 5.3-1, `Simple`/`Piso` — momentum `solverConfig`, pressure `pressureSolverConfig`, independent fields; unset = bit-identical to the old hardcoded factories, and the pressure no longer inherits `solverConfig` tolerances (all repo examples set it explicitly). The AMGCL backend exists behind `FVM_BUILD_AMGCL=ON`（`createAmgclCG` / `createAmgclBiCGSTAB`，overlay port `ports/amgcl`，TU 级 `AMGCL_NO_BOOST`）；Hypre remains a subclass + factory exercise. **SparseMatrix wraps Eigen** and exposes only `insert`, `finalize`, `native()` (`docs/math.md`).
-- **Mesh abstraction is face-first**: `fvm::core::Mesh` exposes unified interior/boundary face ids and patch topology; `CartesianMesh` and `UnstructuredMesh` implement it; cells stay cell-centered. Numerical code sees only `const Mesh&` — `src/numerical` must not include `CartesianMesh.h` — while `CartesianMesh` keeps its structured convenience layer (`docs/core.md`).
-- **Mesh/flux conventions are owner-relative**: `S` points outward from the owner; interior `phi > 0` means owner→neighbour and boundary `phi` is owner-outward; patches stay east/north/west/south (0/1/2/3); structured VTK output uses `.vti` ImageData, unstructured uses `.vtu` UnstructuredGrid (node counts 3/4/other → VTK types 5/9/7; field names XML-escaped) (`docs/core.md`).
-- **Dual-representation regression discipline**: `makeStructuredMesh` + `tests/test_mesh_dual.cpp` lock geometry, operators, coupled momentum assembly, and end-to-end SIMPLE equivalence (`docs/numerical.md` §4.3a).
-- **SU2 mesh input is strict and marker-ordered**: `io::readSu2` maps a 2D SU2 ASCII file onto `MeshInput` and delegates topology validation to `UnstructuredMesh`; marker file order is the patch order, and every off-contract variant is rejected (`docs/io.md`).
-- **Assembly accumulates**: `assembleDiffusion`/`assembleConvection` add into `(A, b)` without zeroing; `assembleTransport` owns the full assembly and returns an unfinalized `EquationSystem` (`docs/numerical.md`).
-- **Flux is first-class** (OpenFOAM `phi`): assemblers take a `FaceFluxField`, never a velocity field; build it with `interpolateCellVelocityFlux` or `computeMassFlux` (`docs/core.md`).
-- **Source terms follow Patankar**: `S(phi) = Sc + Sp*phi` per unit volume, `Sp <= 0` enforced by exception (`docs/numerical.md`).
-- **`SolverConfig::tolerance` is a relative residual** `|Ax-b|/|b|`; the BiCGSTAB wrapper scales Eigen's tolerance by `|b|` and checks convergence itself — never rely on `solver.info()` (`docs/math.md`).
-- **SIMPLE (collocated + Rhie–Chow)**: Gauss-form pressure source `sum_f p_f S_f`; relaxed diagonal read from a finalized matrix copy; `d = V/a_P` interpolated to faces and projected on `S_f`; the persistent flux is overwritten with the pressure-free `phiHbyA` and corrected in place; per-face `C`/`Cb` are derived once, stored per face, and read back by the correction (`docs/numerical.md` §Pressure).
-- **Pressure equation is assembled for the absolute pressure**: `A p = b`, `b = -sum_f outward(phiHbyA_f) + sum_Dirichlet C_b p_b` — a wrong RHS sign creates positive feedback and blows up (`docs/numerical.md`).
-- **Boundary face fluxes are same-sourced as the interior**: boundary `phiHbyA` uses the pressure-free `uHat` (or the Dirichlet velocity value), `p_b` enters the RHS, and the pressure term is applied to the flux afterwards — never use `uStar` there (`docs/numerical.md`).
-- **Pure-Neumann pressure uses reference-cell elimination**: drop cell 0 and pin `p_0 = p_old(0)` (keeps CG SPD); closed domains must pass `checkFluxCompatibility` at entry; `correctPressure` rebalances `phiHbyA` on every corrector (`docs/numerical.md`).
-- **Time integration is an implicit theta scheme** (`TimeTerm{rho, dt, scheme}`; `dt <= 0` means steady); the ddt term lives inside the shared momentum operator, and `solveSimple` passes `TimeTerm{}` (`docs/numerical.md` §TimeScheme).
-- **Transient momentum requires `relaxation == 1`**; the ddt diagonal `rho V/dt` is part of `a_P`, so `d = V/a_P` is transient-consistent (`docs/numerical.md`).
-- **`correctPressure` reconstructs flux and velocity from the *unrelaxed* solved pressure** (`u = uHat - d grad(p_solved)`, physical p BCs): stored `p` may be relaxed while the velocity takes the full correction; there is no `cumulativeVelocityCorrection` flag and no ordering constraint (`docs/numerical.md` §修正与收敛判据).
-- **SIMPLE/PISO reuse the same predictor/corrector, and PISO must refresh the Rhie–Chow data between correctors**: `refreshUHat(pred, velocity)` before every corrector after the first; `solvePiso` rejects `nCorrectors < 2` (`docs/numerical.md` §Piso).
-- **Per-face boundary values resolve through `valueAt(face)`**: `setValues(patch, type, values)` scatters values in `mesh.patchFaces(patch)` traversal order into a global face-indexed store (O(1) lookup); `valueAt` returns the per-face value or falls back to the patch constant, so the default path is bit-identical to before. Dirichlet values are face values phi_b, Neumann values are face normal derivatives d(phi)/dn; the BC type stays patch-level, and every boundary consumer (divergence/LSQ gradients, convection boundary velocity and inflow RHS, diffusion boundary RHS, pressure phiHbyA and C_b*p_b) reads through `valueAt` (`docs/numerical.md` §BoundaryCondition).
-- **Non-orthogonal/skewness corrections are on by default and are identically zero on Cartesian meshes**: diffusion cross-term `X = gamma*(k·G)` is RHS-only (matrix symmetry/SPD unchanged, no boundary correction); pressure uses `crossP = rho*(dUf*R.x*S.x + dVf*R.y*S.y)` with `nNonOrthogonalCorrectors+1` solves per corrector and only the final sub-iteration writing flux; skew correction applies only to Central convection and interior mass-flux interpolation; LSQ gradients supply correction gradients. `nonOrthSplit` always selects the interior `(alpha,k)` pair (`MinimumCorrection` by default, `OverRelaxed` optional); `nonOrthogonalDiffusion` gates only the explicit cross terms (diffusion `X` and pressure `crossP`). The two interior splits match exactly only when `G·d = Δφ` (LSQ-exact linear fields); otherwise their fixed points differ at O(h²). Boundaries stay over-relaxed in both modes because they have no explicit completion term. The Dirichlet-p boundary coefficient `C_b` is over-relaxed (`rho*(dU*Sx^2 + dV*Sy^2)/max(S.delta, 0.05|S||delta|)`), consistent with the diffusion boundary `beta_f`; on non-orthogonal meshes a single-step cross-check is only meaningful at converged corrector counts (split-dependent intermediate states, `docs/numerical.md` §斜交网格对照). On rotated-orthogonal meshes pressure `crossP` keeps an anisotropy-completion term whenever `dUf != dVf`, so never skip it based on `maxNonOrthogonality ≈ 0` (diffusion `X` and skew terms are exactly zero there, `docs/numerical.md` §压力方程). Drivers warn via `meshQualityWarning` (non-orthogonality > 70°, skewness `|s|/|d| > 1`) and reject negative `nNonOrthogonalCorrectors` (`docs/numerical.md` §4.3c).
+## 进度台账
 
-## Next Phase (Phase 5)
+路线图（唯一出处）：见 README.md §路线图。本节只跟踪执行进度——不要在这里复述路线图。本文件须保持在 24,000 字节以内（Antigravity 单条规则文件上限，超出部分被静默截断），加行前先量字节数。
 
-Roadmap (single source of truth): see README.md §路线图 → Phase 5. This section tracks execution progress only — do not restate the roadmap here.
+### Phase 6
 
-Status (2026-11-10): **Phase 5 complete.** Batch order: 5.1 (with roadmap item 5.3-4 landing early as its demonstration case, 2026-11-03) → 5.2 (2026-11-04) → 5.3-1 (2026-11-05) → 5.3-2/-3/-5/-6 (2026-11-10, one overnight authorized session); plans under `.agents/plans/` (`skewed-parabolic-poiseuille` / `phase5-2-amgcl-backend` / `phase5-3-1-cavity-re3200` / `phase5-3-2-cylinder-rectangle` / `phase5-3-3-bfs-re389` / `phase5-3-5-taylor-green` / `phase5-3-6-vortex-shedding`). Roadmap beyond Phase 5: none agreed yet.
+方案与变更记录：`.agents/plans/phase6-*.md`；设计与证据：`docs/rom.md`。
+
+| 批次 | 交付日期 | 证据 |
+| --- | --- | --- |
+| 6.1 ROM 快照契约 + POD/DMD 离线管线 | 2026-11-12 | `docs/rom.md` |
+| 6.2 `pyfvm.assemble_momentum` 绑定 | 2026-11-13 | `docs/python.md`、`docs/rom.md` |
+| 6.3 仅速度的 POD-Galerkin ROM | 2026-11-13 | `docs/rom.md` §Galerkin ROM |
+| 6.4 预测性压力投影 | 2026-11-14 | `docs/rom.md` §压力响应的演进 |
+| 6.5a 投影装配去重 | 2026-11-15 | 同上 |
+| 6.5b 离线预计算降阶算子——部分交付：仿射压力闭包 UNSTABLE（仅用于诊断与短时程） | 2026-11-16 | 同上 |
+| 6.5c M1 压力入基 ROM | 2026-11-17 | 同上 |
+| 6.5c M2 约化压力解 | 2026-11-18 | 同上 |
+| 验证算例扩容（Stokes 振荡板、BFS 启动、`parameter_fn`） | 2026-11-20 | `docs/rom.md` §验证算例扩容 |
+| Re 参数化涡街 ROM | 2026-11-23/24 | `docs/rom.md` §Re 参数化 ROM |
+| 可视化产物（`--frames`、CSV 导出） | 2026-11-26 | `docs/rom.md`、计划的变更记录 |
+| cavity 定态 Re 参数化 ROM | 2026-12-03 | `docs/rom.md` §cavity 定态 Re 参数化 ROM |
+| Re 参数化涡街 ROM 补救（定常性护栏 + 定常成员 + sweep 默认秩 32） | 2026-12-14 | `docs/rom.md` §Re 参数化 ROM → 补救 |
+| Re 参数化涡街 ROM 补救二批（FOM 快照缓存 + `r_p` 敏感性 + 更密锚点 / Re=80 纳入） | 2026-12-19 | `docs/rom.md` §Re 参数化 ROM → 补救二批 |
+
+已登记、未立项：
+
+- Re 参数化涡街 ROM 补救二批在三个 held-out target（85 / 95 / 105）上的轨迹门如实未达（幅值 / 周期 / 包络门已过），覆盖声明不写；由此登记的候选见 `docs/rom.md` §后续批次与已知问题：速度基秩 `r` 的敏感性、五成员基在 95 / 105 上的表现、逐成员 end-time、「只推进 M2」的开关。已登记的门槛（6.5c M2 两门、cavity 门 4）以文档记录为准，不在台账里重定义；cavity 门 4 的探针并入 Phase 7 首批。
+- 针对任意时变 BC 的通用边界项因子分解（6.5b 计划中的 D1 项只以单一已知参数的形式交付，`parameter_fn`）。
+- 单步低于 10 ms 的 ROM：需要攻克 M1 的共同地板（场重构 + 导出装配），超出了 M2 “只改 `Pressure.cpp`”的边界。
+- 条件触发候选：ROM 分析 MCP；meshgen MCP 自 Phase 5 起未变。
+
+### Phase 7
+
+方案与变更记录：`.agents/plans/phase7-*.md`。
+
+| 批次 | 交付日期 | 证据 |
+| --- | --- | --- |
+| （尚无交付） | — | — |
+
+已登记、未立项：
+
+- 首批：非侵入式 POD-NN（方腔定态 Re → a），并入 cavity 定态 Re 参数化 ROM 的 Re 加密族——同时是 POD-NN 的训练样本与该 ROM 门 4 的探针（2026-12-14 商定）；排在 Phase 6 补救二批之后，方案待定。
