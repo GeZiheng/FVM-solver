@@ -17,6 +17,9 @@ the difference in mind when mixing POD and DMD results in one script.
 
 :mod:`rom.plot` is an optional matplotlib diagnostic layer and is not
 imported here (or by the test suite).
+
+:mod:`rom.nn` is an optional PyTorch layer (non-intrusive POD-NN) and
+is not imported here either.
 """
 
 from .snapshots import SnapshotCollector, SnapshotData, load_snapshots

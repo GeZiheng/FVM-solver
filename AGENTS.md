@@ -4,7 +4,7 @@
 
 这是台账，不是变更日志：每项一行，证据放在 `docs/` 与各计划的变更记录里。一个方案交付时在文末**「进度台账」**加一行；结果、经验与裁决写进文档。
 
-- **已交付**：Phase 1–4.2 与 4.3a–c；application 阶段 A–B；Phase 5（5.1–5.3，含与 OpenFOAM-14 对照过的验证算例）；Phase 6 各批次（逐批交付日期与证据见文末**「进度台账」**）；Phase 7 尚无交付。明细见 `README.md` §路线图，证据见 `docs/numerical.md`、`docs/python.md`、`docs/rom.md`。
+- **已交付**：Phase 1–4.2 与 4.3a–c；application 阶段 A–B；Phase 5（5.1–5.3，含与 OpenFOAM-14 对照过的验证算例）；Phase 6 各批次（逐批交付日期与证据见文末**「进度台账」**）；Phase 7 首批（7.1 非侵入式 POD-NN）已于 2026-12-21 交付。明细见 `README.md` §路线图，证据见 `docs/numerical.md`、`docs/python.md`、`docs/rom.md`。
 - **Phase 6 之外的未决事项**：Re=20 圆柱核心加密的稳定性边界；Taylor–Green 时间阶在固定 dt 下不单调（机制未定）——`docs/numerical.md`。
 - **测试**：基线计数与按构建模式门控的细节（手工维护）见 `docs/tests.md` §测试基线。
 - **能力与目录布局**：见 `README.md`。没有 C++ 演示可执行文件。
@@ -57,7 +57,7 @@
 
 ### Token 纪律（父 agent 上下文是稀缺资源）
 
-- 每个父 agent 会话只跑一个 refactor 阶段；跨阶段或跨 agent 会话传递的状态走 `AGENTS.md` / `docs/`，绝不靠对话历史。
+- 一个父 agent 会话只跑一个 refactor-code 任务，生成一份方案；新的任务需要在新的会话启动。跨阶段或跨 agent 会话传递的状态走 `AGENTS.md` / `docs/`，绝不靠对话历史。
 - 宁要 `fvm-explorer` 的提炼，不要父 agent 自己读整个文件；父 agent 必须读的时候，读头文件、签名或窄行窗，并在看任何完整 diff 之前先跑 `git diff --stat`。
 - `build_and_test` 默认以紧凑形式报告成功（`quiet=true`）；只有在排查失败需要完整 transcript 时才传 `quiet=false`。
 
@@ -150,8 +150,8 @@ OpenFOAM-14 参考校验的唯一入口（结构化 JSON；参数见各工具的
 
 | 批次 | 交付日期 | 证据 |
 | --- | --- | --- |
-| （尚无交付） | — | — |
+| 7.1 非侵入式 POD-NN（方腔定态 Re → a）+ Re 加密族 + 门④探针 | 2026-12-21 | `docs/rom.md` §非侵入式 POD-NN |
 
 已登记、未立项：
 
-- 首批：非侵入式 POD-NN（方腔定态 Re → a），并入 cavity 定态 Re 参数化 ROM 的 Re 加密族——同时是 POD-NN 的训练样本与该 ROM 门 4 的探针（2026-12-14 商定）；排在 Phase 6 补救二批之后，方案待定。
+- cavity Galerkin 的秩规则改按能量截断（默认 `族大小 − 1` 在密族上失效）；POD-NN 的压力输出、瞬态形态、多维参数证据、门 1 的定义、超参权衡——明细见 `docs/rom.md` §后续批次与已知问题。

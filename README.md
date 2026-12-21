@@ -13,7 +13,7 @@
 - transient scalar transport：隐式 theta-scheme。
 - flux-first 数据模型：持久化 `FaceFluxField`（`phi`）是 assembler 的唯一对流输入。
 - Python 算例脚本：通过可选 `pyfvm` bindings 编写；没有 C++ demo executable。
-- ROM（Phase 6，`python/rom/`）：快照契约 v1、POD/exact DMD、Galerkin ROM（预测性压力投影 / M1 压力入基 / M2 约化压力解）、Re 参数化 ROM（涡街瞬态与方腔定态）、定常性护栏与 FOM 快照缓存；核心仅 numpy，不 import `pyfvm`。
+- ROM（Phase 6，`python/rom/`）：快照契约 v1、POD/exact DMD、Galerkin ROM（预测性压力投影 / M1 压力入基 / M2 约化压力解）、Re 参数化 ROM（涡街瞬态与方腔定态）、定常性护栏与 FOM 快照缓存；核心仅 numpy，不 import `pyfvm`。非侵入式 POD-NN（Phase 7.1，`python/rom/nn/`，PyTorch 为可选依赖，惰性 import）。
 
 ## 项目结构
 
@@ -54,15 +54,17 @@ tests/                   — doctest: mesh, unstructured, su2_reader (SU2 format
                            transient Poiseuille), vtk_writer
 python/                  — pyfvm bindings (optional, -DFVM_BUILD_PYTHON=ON): pyfvm.cpp (pybind11
                            layer, snake_case API), _path.py (sys.path bootstrap), examples/
-                           (18 case/driver scripts + shared helpers _common.py and mesh_su2.py;
+                           (19 case/driver scripts + shared helpers _common.py and mesh_su2.py;
                            per-script guide in docs/python.md), tests/ (test_pyfvm.py =
-                           binding-contract tests, test_rom.py = ROM pipeline tests; both run as
-                           the ctest entry pyfvm_tests), rom/ (offline + online ROM pipeline:
-                           snapshot npz contract v1, POD, exact DMD, Galerkin ROM with the
-                           projection / precomputed / pressure-basis / reduced-pressure variants,
+                           binding-contract tests, test_rom.py = ROM pipeline tests,
+                           test_pod_nn.py = POD-NN tests; all run as the ctest entry
+                           pyfvm_tests), rom/ (offline + online ROM pipeline: snapshot npz
+                           contract v1, POD, exact DMD, Galerkin ROM with the projection /
+                           precomputed / pressure-basis / reduced-pressure variants,
                            limit-cycle stationarity diagnostics, FOM snapshot cache; numpy-only
-                           core, no pyfvm import), overlay-ports/python3 (empty vcpkg port: link
-                           against system Python)
+                           core, no pyfvm import), rom/nn/ (non-intrusive POD-NN, optional
+                           PyTorch, lazily imported), overlay-ports/python3 (empty vcpkg port:
+                           link against system Python)
 ports/                   — vcpkg overlay port for amgcl (header-only, locked 1.5.0 +
                            SHA512, depends only on eigen3; linked when FVM_BUILD_AMGCL=ON)
 docs/                    — module docs (Chinese): core.md, math.md, io.md, numerical.md,
@@ -191,11 +193,11 @@ Deferred/rejected：`examples/` per-case 可执行文件、JSON case 配置、�
 - **未立项候选**（补救二批登记，2026-12-19）：速度基秩 `r` 的敏感性（`r_p`=128 诊断指向的共同剩余误差）、五成员基在 95 / 105 上的表现、逐成员 end-time、「只推进 M2」的开关——明细见 [`docs/rom.md`](docs/rom.md) §后续批次与已知问题。
 - **条件触发候选**（Phase 6 后续工作，出现稳定跨会话需求时再立项）：**meshgen MCP**（`mesh_su2` 薄封装，条件同上文 Phase 5 登记项）；**ROM 分析 MCP**（`python/rom/` 的 POD/DMD/快照分析工具封装；含长运行的 `generate_snapshots` 类工具须按 `run_case` 的后台运行/审批语义设计；出现稳定跨会话需求时再评估）。
 
-### Phase 7（2026-12-14 登记，候选）：神经 ROM 与神经算子
+### Phase 7（2026-12-14 登记）：神经 ROM 与神经算子
 
-尚未立项，排在 Phase 6 补救二批之后；方向复用 Phase 6 的快照契约 v1（`u/v/p` + `cx/cy`），PyTorch 作为可选依赖（惰性 import，不进入 `python/rom/` 核心与默认 CI 门控）：
+首批（7.1 非侵入式 POD-NN）已于 2026-12-21 交付；其余四个方向保持候选。方向复用 Phase 6 的快照契约 v1（`u/v/p` + `cx/cy`），PyTorch 作为可选依赖（惰性 import，不进入 `python/rom/` 核心与默认 CI 门控）：
 
-- **非侵入式 POD-NN** — 复用现有 POD 基，用 MLP / Neural ODE / 时序网络学习参数映射（如方腔 Re → a）或隐空间系数演化；网格无关、训练轻量，可直接与 `cavity_galerkin.py` 同台对比。**首批范围（2026-12-14 商定）**：方腔定态 Re → a，并入 cavity 定态 Re 参数化 ROM 的 Re 加密族——它同时是 POD-NN 的训练样本与该 ROM 门④（[`docs/rom.md`](docs/rom.md) §cavity 定态 Re 参数化 ROM）的探针。
+- ✅ **7.1 非侵入式 POD-NN（方腔定态 Re → a，2026-12-21 完成）** — 复用现有 POD 基，MLP 学习 log2 Re → POD 系数（`python/rom/nn/`，PyTorch 可选、惰性 import，不解任何方程）；驱动 `cavity_pod_nn.py` 与 `cavity_galerkin.py` 同基（17 点 Re 加密族）、共享 FOM 缓存，该加密族同时是 cavity 定态 ROM 门④（[`docs/rom.md`](docs/rom.md) §cavity 定态 Re 参数化 ROM）的探针。128²、17 点族 → held-out target 1000，r=16（预登记）：靶点误差 **3.555e-3**（中位）、地板 7.612e-5、插值基线 4.216e-3、同基 Galerkin M1 7.593e-3——门 1 / 3 如实未达、2 / 4 / 5 通过；r=8（诊断）：3.333e-3 对同基 Galerkin M1 3.222e-3（相差 3%）、门 3 通过；LOO 15 / 15 折优于插值。门④探针结论：cavity 门④原未达是**稀疏族效应**（同一秩 r=5：六点族 2.06× → 17 点族 1.58×）；密族上默认秩规则 `族大小 − 1` 失效，**秩须按能量截断**（登记为候选）。机制、验收门与证据见 [`docs/rom.md`](docs/rom.md) §非侵入式 POD-NN。
 - **非线性流形（Autoencoder + 隐空间动力学）** — 以卷积/图自编码器替代线性 POD，压低强对流或宽 Re 范围下的可表示性地板。
 - **物理 + 神经网络混合闭包** — 保留 M2 的二次算子与椭圆压力求解框架，仅用轻量网络学习截断模态闭包或跨 Re 残差修正，规避 6.5b 已证实的纯数据外推发散风险、守住长视界稳定性。
 - **2D FNO（规则网格原型）** — 面向笛卡尔算例（方腔、对流-扩散、Taylor–Green、Stokes 等）的稳态或单步神经算子，优先在稳态/快算例上对照 POD-Galerkin 的离线样本成本、精度与毫秒级推理耗时；多步滚动需关注离散守恒性与长期漂移。
@@ -307,5 +309,5 @@ build-and-test 的分层与异步路径（`run=unit` 同步、`run=application` 
 - [`docs/numerical.md`](docs/numerical.md) — numerical 模块：规则速查、算子、SIMPLE/PISO 设计与 OpenFOAM cross-check 结论。
 - [`docs/python.md`](docs/python.md) — `pyfvm` bindings：机制、API、约定与测试分工。
 - [`docs/tests.md`](docs/tests.md) — 测试层：ctest 三层架构、注册点、分层验证粒度、测试基线与已知坑。
-- [`docs/rom.md`](docs/rom.md) — ROM：快照契约 v1、POD/exact DMD、Galerkin ROM 与压力响应的演进（投影 → M1 压力入基 → M2 约化压力解）、Re 参数化 ROM（涡街瞬态与方腔定态，含补救一批 / 二批）、已验证结论与后续候选。
+- [`docs/rom.md`](docs/rom.md) — ROM：快照契约 v1、POD/exact DMD、Galerkin ROM 与压力响应的演进（投影 → M1 压力入基 → M2 约化压力解）、Re 参数化 ROM（涡街瞬态与方腔定态，含补救一批 / 二批）、非侵入式 POD-NN（Phase 7.1）、已验证结论与后续候选。
 - 代码约定与 agent 工作流见 [`AGENTS.md`](AGENTS.md)。

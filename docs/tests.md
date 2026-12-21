@@ -23,7 +23,7 @@
 ## pyfvm_tests
 
 - 条目在根 `CMakeLists.txt` 的 `FVM_BUILD_PYTHON=ON` 分支内：命令为系统解释器 `python -m unittest discover -s python/tests`，并已用 `ENVIRONMENT FVM_PYFVM_DIR=${CMAKE_BINARY_DIR}/python` 钉定扩展目录——**ctest 证据不受多构建树影响**（见下文已知坑）。
-- 测试文件两个：`test_pyfvm.py`（绑定契约，49 用例：6.2 `TestAssembleMomentum`、6.4 `pressure_projection`、6.5a 融合导出、6.5c 外场驱动）与 `test_rom.py`（52 用例：6.1 管线 + 6.3 Galerkin + 6.5b 预计算 + 6.5c 压力入基/约化解 + 验证算例参数化 + Re 参数化 + 极限环定常性诊断 + FOM 快照缓存，自动被 discover 收编）；分类明细以 `docs/python.md` §测试分工为准（本行只保计数，随批更新）。`rom` 包核心不依赖 pyfvm（`rom.galerkin`/`rom.precomputed` 惰性 import）——pyfvm 缺失时仅需要扩展的用例跳过，代数/契约用例照跑。
+- 测试文件三个：`test_pyfvm.py`（绑定契约，49 用例：6.2 `TestAssembleMomentum`、6.4 `pressure_projection`、6.5a 融合导出、6.5c 外场驱动）、`test_rom.py`（52 用例：6.1 管线 + 6.3 Galerkin + 6.5b 预计算 + 6.5c 压力入基/约化解 + 验证算例参数化 + Re 参数化 + 极限环定常性诊断 + FOM 快照缓存）与 `test_pod_nn.py`（Phase 7.1，7 用例：2 个不需要 torch 的依赖契约 + 5 个 torch 门控；无 torch 时 5 个跳过、退出码 0）；三者合计 108，均自动被 discover 收编；分类明细以 `docs/python.md` §测试分工为准（本行只保计数，随批更新）。`rom` 包核心不依赖 pyfvm（`rom.galerkin`/`rom.precomputed` 惰性 import）——pyfvm 缺失时仅需要扩展的用例跳过，代数/契约用例照跑。
 - AMGCL 子集的构建模式门控见 `docs/python.md` §测试分工。
 
 ## application 层
@@ -45,10 +45,11 @@
 
 ## 测试基线（手工维护）
 
-README 与 `AGENTS.md`「项目状态」指向此处，改动测试或做全层验证后更新。unit 层最近一次记录为全绿的是 2026-12-19（`build_and_test(Release, python=true, run=unit)` 2/2 Passed）——`pyfvm_tests` 101 个（= test_pyfvm 49 + test_rom 52）；118 个 C++ 用例（115 + 3 个 AMGCL，后者只存在于 `FVM_BUILD_AMGCL=ON` 的构建中）与 application 层 13 个条目（其中 5 个属于 `application_default`）的全层记录仍是 2026-12-05（2026-12-19 批次零 C++ / 绑定改动）。ROM 示例驱动脚本没有注册到 application 层。
+README 与 `AGENTS.md`「项目状态」指向此处，改动测试或做全层验证后更新。unit 层最近一次记录为全绿的是 2026-12-21（`build_and_test(Release, python=true, run=unit)` 2/2 Passed）——`pyfvm_tests` 108 个（= test_pyfvm 49 + test_rom 52 + test_pod_nn 7）：有 torch 的机器上 `Ran 108 … OK (skipped=3)`（3 个跳过是 `test_pyfvm.py` 既有的 AMGCL 门控用例），无 torch 的 CI 形态实测 `Ran 108 … OK (skipped=8)`（多出的 5 个是 `test_pod_nn.py` 的 torch 门控）；118 个 C++ 用例（115 + 3 个 AMGCL，后者只存在于 `FVM_BUILD_AMGCL=ON` 的构建中）与 application 层 13 个条目（其中 5 个属于 `application_default`）的全层记录仍是 2026-12-05（Phase 7.1 批次零 C++ / 绑定改动）。ROM 示例驱动脚本没有注册到 application 层。
 
 ## 已知坑（操作性）
 
 1. **多构建树 mtime 遮蔽**：`_path.py` 在未设 `FVM_PYFVM_DIR` 时按 mtime 最新在 `build/*/python` 里选扩展。多构建树并存（如 AMGCL ON/OFF 各自验证）时，更晚构建的树会遮蔽目标树，手工 `python -m unittest discover` 出现**假 skip**（如 AMGCL 用例在 OFF pyd 下静默跳过）。手工复跑绑定测试必带 `FVM_PYFVM_DIR=<目标构建树>/python`，或只采信 ctest 结果。
 2. **异步 application ctest 的 python 启动停驻**（2026-11-09 ZCode 环境实测，根因未定，非仓库代码缺陷）：MCP `build_and_test(run=application/all)` 的后台 ctest 中，python 测试进程可能在解释器启动阶段 0-CPU 停驻直至 TIMEOUT；同一命令从 bash 直接后台运行正常。fallback：`ctest --test-dir <构建树> -L application --output-on-failure -C Release` 从 bash 直跑。
 3. **满载变慢**：持续满载后 application 条目可能显著变慢、个别 TIMEOUT 余量薄；实测数据见 `docs/python.md` §测试分工。
+4. **本机 torch 的 CUDA 内核与 GPU 不匹配**（Phase 7.1 实测）：`pyfvm_tests` 输出里出现一次 9 行的 PyTorch 兼容性警告（优化器首步的加速器健康检查触发 CUDA 初始化），无害、不影响 PASS/FAIL 判定，`CUDA_VISIBLE_DEVICES=` 置空也消不掉。
