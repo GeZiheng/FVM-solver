@@ -25,7 +25,7 @@
 
 **委派是默认做法**（用户决定，2026-11-29）：阶段 2 代码编辑交给 `fvm-implementer`，阶段 3 审查交给 `fvm-reviewer`，父 agent 自己改代码要在方案里记一行理由；文档更新要过文档门槛，只读 agent 须满足触发条件。`refactor-code` 只把工作流阶段映射到 agent，绝不复述策略。
 
-**模型钉定——只验证，不臆测。** ZCode（`providerId/modelId$level`）与 Claude Code（完整模型 id + `effort: high`）的 `model:` 必须写完全限定 id，绝不用裸别名或 `inherit`（无法解析的值会静默回退到会话模型）；Codex 的 toml 不设 effort；Antigravity 定义文件不写第三方模型字段，调用 `invoke_subagent` 时通过 `Model="flash"` 指定轻量模型。账号、钉定或档位变更后，须在全新会话做一次无工具探针并在对应日志/数据库核实实际生效模型（ZCode 的 `db.sqlite`/`-wal` 查法见 `README.md` §Agent 开发环境（harness）；记录见 `.agents/notes/zcode-model-pin.md`）。
+**模型钉定——只验证，不臆测。** ZCode（`providerId/modelId$level`）与 Claude Code（完整模型 id + `effort: high`）的 `model:` 必须写完全限定 id，绝不用裸别名或 `inherit`（无法解析的值会静默回退到会话模型）；Codex 的 toml 不设 effort；Antigravity 定义文件不写第三方模型字段，调用 `invoke_subagent` 时通过 `Model="flash"` 指定轻量模型。账号、钉定或档位变更后，须在全新会话做一次无工具探针并在对应日志/数据库核实实际生效模型（ZCode 的 `db.sqlite`/`-wal` 查法见 `docs/harness.md` §逐 harness 差异；记录见 `.agents/notes/zcode-model-pin.md`）。
 
 | 任务类别 | 默认 agent | 模式 |
 | --- | --- | --- |
@@ -83,7 +83,7 @@
 
 ## MCP 服务器
 
-项目级 stdio JSON-RPC server（纯标准库 Python）`build-and-test`、`build-and-test-wsl` 与 `openfoam`，运行在沙箱**之外**，优先使用；各 harness 的注册位置与内部细节见 `README.md`「Agent 开发环境（harness）」。
+项目级 stdio JSON-RPC server（纯标准库 Python）`build-and-test`、`build-and-test-wsl` 与 `openfoam`，运行在沙箱**之外**，优先使用；各 harness 的注册位置见 `README.md`「Agent 开发环境（harness）」，逐家差异见 `docs/harness.md`。
 
 ### build-and-test（`.agents/mcp/build_and_test_server.py`）
 

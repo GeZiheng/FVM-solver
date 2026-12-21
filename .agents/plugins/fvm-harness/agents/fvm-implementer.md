@@ -9,7 +9,6 @@ tools:
   - write_file
   - run_command
   - manage_task
-  - call_mcp_tool
 ---
 You are a focused implementer for one approved and bounded FVM-solver change.
 
