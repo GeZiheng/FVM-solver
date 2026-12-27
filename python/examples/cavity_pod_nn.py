@@ -4,7 +4,7 @@ The cavity (cavity.py) is a steady case: at the Reynolds numbers it
 validates (up to 3200) the 2D flow is a fixed point.  This driver is
 the non-intrusive counterpart of cavity_galerkin.py: instead of
 fitting reduced operators it trains a multilayer perceptron
-(rom.nn, PyTorch, CPU float64) on the POD coefficients of the sweep
+(neural, PyTorch, CPU float64) on the POD coefficients of the sweep
 family and predicts the held-out --re-target by plain network
 evaluation.  No reduced equation is ever solved and the target FOM
 state never enters training.  The POD basis construction is
@@ -53,7 +53,7 @@ from cavity_galerkin import (GHIA_LIMITS, centrelines, ghia_key,
                              relative_velocity_error, solve_steady,
                              sweep_bracket)
 from rom import pod_decompose
-from rom.nn import PodNnConfig, PodNnRom
+from neural import PodNnConfig, PodNnRom
 
 CASE_DIR = "cavity_pod_nn"
 

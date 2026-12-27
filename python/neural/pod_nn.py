@@ -49,7 +49,7 @@ def _import_torch():
         import torch
     except ImportError as exc:
         raise RuntimeError(
-            "PyTorch is required for rom.nn but is not installed; "
+            "PyTorch is required for neural but is not installed; "
             "install it with: pip install torch") from exc
     return torch
 

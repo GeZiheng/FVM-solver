@@ -13,7 +13,7 @@
 - transient scalar transport：隐式 theta-scheme。
 - flux-first 数据模型：持久化 `FaceFluxField`（`phi`）是 assembler 的唯一对流输入。
 - Python 算例脚本：通过可选 `pyfvm` bindings 编写；没有 C++ demo executable。
-- ROM（Phase 6，`python/rom/`）：快照契约 v1、POD/exact DMD、Galerkin ROM（预测性压力投影 / M1 压力入基 / M2 约化压力解）、Re 参数化 ROM（涡街瞬态与方腔定态）、定常性护栏与 FOM 快照缓存；核心仅 numpy，不 import `pyfvm`。非侵入式 POD-NN（Phase 7.1，`python/rom/nn/`，PyTorch 为可选依赖，惰性 import）。
+- ROM（Phase 6，`python/rom/`）：快照契约 v1、POD/exact DMD、Galerkin ROM（预测性压力投影 / M1 压力入基 / M2 约化压力解）、Re 参数化 ROM（涡街瞬态与方腔定态）、定常性护栏与 FOM 快照缓存；核心仅 numpy，不 import `pyfvm`。非侵入式 POD-NN（Phase 7.1，`python/neural/`，PyTorch 为可选依赖，惰性 import）。
 
 ## 项目结构
 
@@ -62,8 +62,10 @@ python/                  — pyfvm bindings (optional, -DFVM_BUILD_PYTHON=ON): p
                            contract v1, POD, exact DMD, Galerkin ROM with the projection /
                            precomputed / pressure-basis / reduced-pressure variants,
                            limit-cycle stationarity diagnostics, FOM snapshot cache; numpy-only
-                           core, no pyfvm import), rom/nn/ (non-intrusive POD-NN, optional
-                           PyTorch, lazily imported), overlay-ports/python3 (empty vcpkg port:
+                           core, no pyfvm import), neural/ (neural ROMs and neural operators,
+                           Phase 7: non-intrusive POD-NN, PyTorch optional and
+                           lazily imported; may use rom, never imported by rom),
+                           overlay-ports/python3 (empty vcpkg port:
                            link against system Python)
 ports/                   — vcpkg overlay port for amgcl (header-only, locked 1.5.0 +
                            SHA512, depends only on eigen3; linked when FVM_BUILD_AMGCL=ON)
@@ -193,9 +195,9 @@ Deferred/rejected：`examples/` per-case 可执行文件、JSON case 配置、�
 
 ### Phase 7（2026-12-14 登记）：神经 ROM 与神经算子
 
-首批（7.1 非侵入式 POD-NN）已交付；其余四个方向保持候选。方向复用 Phase 6 的快照契约 v1（`u/v/p` + `cx/cy`），PyTorch 作为可选依赖（惰性 import，不进入 `python/rom/` 核心与默认 CI 门控）：
+首批（7.1 非侵入式 POD-NN）已交付；其余四个方向保持候选。方向复用 Phase 6 的快照契约 v1（`u/v/p` + `cx/cy`），PyTorch 作为可选依赖（惰性 import；实现放在独立顶层包 `python/neural/`，不被 `python/rom/` 导入，也不进入默认 CI 门控）：
 
-- ✅ **7.1 非侵入式 POD-NN（方腔定态 Re → a）** — 复用现有 POD 基，MLP 学习 log2 Re → POD 系数（`python/rom/nn/`，不解任何方程）；与 cavity 定态 ROM 同基（17 点 Re 加密族，同时是 cavity 门④的探针）。门 1 / 3 如实未达。机制、验收门与证据见 [`docs/rom.md`](docs/rom.md) §非侵入式 POD-NN。
+- ✅ **7.1 非侵入式 POD-NN（方腔定态 Re → a）** — 复用现有 POD 基，MLP 学习 log2 Re → POD 系数（`python/neural/`，不解任何方程）；与 cavity 定态 ROM 同基（17 点 Re 加密族，同时是 cavity 门④的探针）。门 1 / 3 如实未达。机制、验收门与证据见 [`docs/neural.md`](docs/neural.md)。
 - **非线性流形（Autoencoder + 隐空间动力学）** — 以卷积/图自编码器替代线性 POD，压低强对流或宽 Re 范围下的可表示性地板。
 - **物理 + 神经网络混合闭包** — 保留 M2 的二次算子与椭圆压力求解框架，仅用轻量网络学习截断模态闭包或跨 Re 残差修正，规避 6.5b 已证实的纯数据外推发散风险、守住长视界稳定性。
 - **2D FNO（规则网格原型）** — 面向笛卡尔算例（方腔、对流-扩散、Taylor–Green、Stokes 等）的稳态或单步神经算子，优先在稳态/快算例上对照 POD-Galerkin 的离线样本成本、精度与毫秒级推理耗时；多步滚动需关注离散守恒性与长期漂移。
@@ -264,6 +266,7 @@ opencode.json               — OpenCode：skill 路径、同一组 MCP server�
 - [`docs/numerical.md`](docs/numerical.md) — numerical 模块：规则速查、算子、SIMPLE/PISO 设计与 OpenFOAM cross-check 结论。
 - [`docs/python.md`](docs/python.md) — `pyfvm` bindings：机制、API、约定与测试分工。
 - [`docs/tests.md`](docs/tests.md) — 测试层：ctest 三层架构、注册点、分层验证粒度、测试基线与已知坑。
-- [`docs/rom.md`](docs/rom.md) — ROM：快照契约 v1、POD/exact DMD、Galerkin ROM 与压力响应的演进（投影 → M1 压力入基 → M2 约化压力解）、Re 参数化 ROM（涡街瞬态与方腔定态，含补救一批 / 二批）、非侵入式 POD-NN（Phase 7.1）、已验证结论与后续候选。
+- [`docs/rom.md`](docs/rom.md) — ROM：快照契约 v1、POD/exact DMD、Galerkin ROM 与压力响应的演进（投影 → M1 压力入基 → M2 约化压力解）、Re 参数化 ROM（涡街瞬态与方腔定态，含补救一批 / 二批）、已验证结论与后续候选。
+- [`docs/neural.md`](docs/neural.md) — neural：定位与依赖规则（PyTorch 可选、依赖单向）、包结构、非侵入式 POD-NN（Phase 7.1）的数值设计、验收门与证据；Phase 7 后续方向的文档归宿。
 - [`docs/harness.md`](docs/harness.md) — Agent harness：各 harness 的强制手段细则与差异、环境变量、手工验证、扩展规则与已知局限。
 - 代码约定与 agent 工作流见 [`AGENTS.md`](AGENTS.md)。

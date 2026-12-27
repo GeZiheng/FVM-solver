@@ -1,7 +1,7 @@
-"""Tests for the optional ``rom.nn`` POD-NN layer (Phase 7.1).
+"""Tests for the optional ``neural`` POD-NN layer (Phase 7.1).
 
 Two dependency-contract tests run everywhere (they never need torch):
-importing ``rom`` must not pull torch or ``rom.nn`` in, and the
+importing ``rom`` must not pull torch or ``neural`` in, and the
 constructors must fail with an installation hint when torch is
 missing.  The three training tests exercise the MLP on a synthetic
 smooth snapshot family and are skipped when torch is not installed
@@ -20,8 +20,8 @@ from unittest import mock
 
 import numpy as np
 
-# Repository python/ directory on sys.path, for the rom package (the
-# same bootstrap test_rom.py uses).
+# Repository python/ directory on sys.path, for the rom and neural
+# packages (the same bootstrap test_rom.py uses).
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 ".."))
 
@@ -32,10 +32,10 @@ except ImportError:  # torch is optional; the contract tests run without it
     torch = None
     HAVE_TORCH = False
 
-# Unconditional: rom.nn imports without torch (only its constructors
+# Unconditional: neural imports without torch (only its constructors
 # need it), so these lines must also work on the no-torch CI path.
 from rom import pod_decompose  # noqa: E402
-from rom.nn import PodNn, PodNnConfig, PodNnRom  # noqa: E402
+from neural import PodNn, PodNnConfig, PodNnRom  # noqa: E402
 
 
 def _synthetic_snapshots(x, basis, phase):
@@ -93,7 +93,7 @@ class TestNnDependencyContract(unittest.TestCase):
     def test_import_rom_leaves_torch_out(self):
         # CI form: a fresh interpreter imports rom with ONLY the
         # repository python/ directory on sys.path and asserts, by exit
-        # code, that neither torch nor rom.nn got pulled in.
+        # code, that neither torch nor neural got pulled in.
         python_dir = os.path.abspath(
             os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
         code = (
@@ -101,13 +101,13 @@ class TestNnDependencyContract(unittest.TestCase):
             f"sys.path.insert(0, {python_dir!r})\n"
             "import rom\n"
             "assert 'torch' not in sys.modules, 'rom imported torch'\n"
-            "assert 'rom.nn' not in sys.modules, 'rom imported rom.nn'\n"
+            "assert 'neural' not in sys.modules, 'rom imported neural'\n"
         )
         proc = subprocess.run([sys.executable, "-c", code],
                               capture_output=True, text=True)
         self.assertEqual(
             proc.returncode, 0,
-            msg="importing rom must not pull in torch or rom.nn:\n"
+            msg="importing rom must not pull in torch or neural:\n"
                 + proc.stderr)
 
     def test_missing_torch_raises_install_hint(self):
